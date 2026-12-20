@@ -1416,6 +1416,9 @@ export function apply(ctx, config = {}) {
             let lastSig = ''
             let streamMime = ''
             let lastCdpSeq = 0
+            const canSendFrame = () => {
+              try { return !(res && typeof res.writableLength === 'number' && res.writableLength > 512 * 1024) } catch { return true }
+            }
             const cleanup = () => {
               if (closed) return
               closed = true
@@ -1431,7 +1434,7 @@ export function apply(ctx, config = {}) {
               if (!sticky || configEpoch !== streamEpoch || previewSettings.mode === 'standard') { cleanup(); return }
               if (previewSettings.mode === 'cdp') {
                 const f = cdpBridge.getFrame()
-                if (f.buf && f.seq !== lastCdpSeq) {
+                if (f.buf && f.seq !== lastCdpSeq && canSendFrame()) {
                   lastCdpSeq = f.seq
                   if (!streamMime) streamMime = 'image/jpeg'
                   res.write(`--dshframe\r\nContent-Type: ${streamMime}\r\nContent-Length: ${f.buf.length}\r\n\r\n`)
@@ -1440,6 +1443,7 @@ export function apply(ctx, config = {}) {
                 }
               } else {
                 try {
+                  if (!canSendFrame()) throw new Error('backpressure')
                   const src = previewSettings.mode === 'highfps' ? LIVE_FAST : previewSettings.externalPath
                   const st = statSync(src)
                   if (st.isFile() && st.size > 0 && st.size <= 32 * 1024 * 1024) {

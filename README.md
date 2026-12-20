@@ -1,4 +1,4 @@
-# dsh-local-desktop v0.7.0
+# dsh-local-desktop v0.7.1
 
 DeepSeek Harness（DSH）的本机“后台虚拟桌面”插件：在同一个 Windows 的**隐藏桌面对象** `WinSta0\DSHDesktop-Main` 里启动和操作 GUI 程序，**全程不调用 `SwitchDesktop`、不切屏、不全屏**；DSH 页面右下角会显示一个**可拖动、可缩放、可直接操控的小窗实时预览**（像画中画 PiP），用户的主屏幕、鼠标、键盘焦点都不受影响。
 
@@ -28,9 +28,15 @@ dsh plugin --profile web add github:ab1324569/dsh-local-desktop
 
 ## 1. 核心变化
 
+### v0.7.1（相对 v0.7.0）
+- **CDP 降载提速**：screencast 从 1280×720/q80 改为 **960×540/q60**（小窗本身仅约 420×280），实测 B 站视频页从约 12 fps 提升到 **约 48–60 fps**，单帧从约 114 KB 降到约 52–58 KB，明显降低宿主 Node 转发与浏览器 MJPEG 解码压力。
+- **MJPEG 背压丢旧帧**：`/stream.mjpg` 在响应写缓冲超过 512 KB 时跳过旧帧，只发最新帧，避免慢客户端导致帧在内存里堆积、延时越滚越高。
+- **自动跟随新标签页**：CDP 连接每 ~0.9 秒比对一次 `/json/list`，发现新的活动 page target（例如网页点击后 `target=_blank` 打开的新标签/新页面）会自动切换 screencast 与输入到最新页面，不再卡在旧标签。
+- 修复浏览器页面未出首帧时 `stats` 返回 0×0 导致界面显示"实测 0 fps"的问题；静态/未出新帧时显示"CDP 已连接 · 上限 x Hz"。
+
 ### v0.7.0（相对 v0.6.1）
 - **新增 CDP 浏览器桥接模式**（小窗工具栏 / 设置页选择“CDP 浏览器”）：通过 Chrome DevTools Protocol 控制 Edge/Chrome 页面：
-  - **高帧率**：`Page.startScreencast` 直接拿浏览器合成出的 JPEG 帧（1280×720 内，质量 80），不走 PrintWindow；动态页实测 60 fps（受上方 Hz 档位限制，静态页只在画面变化时出帧）。
+  - **高帧率**：`Page.startScreencast` 直接拿浏览器合成出的 JPEG 帧（v0.7.1 起为 960×540 内、质量 60；v0.7.0 为 1280×720/q80），不走 PrintWindow；动态页实测 60 fps（受上方 Hz 档位限制，静态页只在画面变化时出帧）。
   - **真实可控**：`Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` / `Input.insertText` 注入点击、拖动、滚轮、快捷键、中英文文本；输入直达页面焦点，不再依赖 PostMessage/WM_CHAR。实测单次点击约 8–10 ms、输入约 10 ms。
   - **自动连接/启动**：默认端口 `9222`；先尝试连接已开启远程调试的 Edge/Chrome，没有则通过隐藏桌面 helper 启动 `msedge.exe`/`chrome.exe`（独立 `cdp-profile`，打开必应）。可用配置 `cdpPort`、`cdpBrowserPath` 调整。
   - **只控制网页内容**：CDP screencast 不包含浏览器标签栏、地址栏、原生右键菜单等 chrome UI；网页内所有内容、视频、Web 应用、Canvas 都可点按/输入。
@@ -178,7 +184,7 @@ DSH 客户端 DesktopPreviewOverlay
 - **外部帧源模式**（`external`）：宿主不启动抓帧 daemon，`/stream.mjpg` 以所选 fps 轮询读取 `externalPath` 指向的图片（检测 `mtimeMs:size` 变化后才推帧，静态图只推一次），并作为只读画面显示。外部程序应**先写临时文件再原子替换**目标文件；若文件缺失或不合法会保持上一帧/占位。小窗中的透明输入层在该模式下被禁用（`pointer-events:none`），不会向隐藏桌面发送点击/键盘。
 - 切换模式或 fps 会在当前小窗打开时重启对应通道；外部路径变化会关闭旧 MJPEG 流并在客户端重新连接。
 - **交互延时**：小窗输入走常驻 `desktop-helper.exe --serve`（JSON-line over stdin/stdout），不是每次操作起新进程；`fast:1` 降低内部延时。小窗拖拽目前仍是松手后在隐藏桌面按 30–110 ms 回放（不是实时流式拖拽），滚轮按 35 ms 合并。
-- **CDP 模式**：`GET /dsh-local-desktop/stream.mjpg` 以配置的 Hz 档位从内存取最新帧推流（动态页 60 Hz 实测 60 fps，静态页不重复刷）；`/input` 转到 CDP 输入注入；`mode:"cdp"` 在切换/打开/收起时自动连接或断开 CDP（浏览器进程保留，下次秒连）。浏览器页面坐标按 `document.documentElement.clientWidth/Height` 归一化，忽略浏览器自带的标签栏/地址栏。
+- **CDP 模式**：`GET /dsh-local-desktop/stream.mjpg` 以配置的 Hz 档位从内存取最新帧推流（基于 960×540/q60 的 screencast，B 站视频页实测约 48–60 fps，静态页不重复刷；写缓冲超过 512 KB 时丢弃旧帧只保留最新）；`/input` 转到 CDP 输入注入；`mode:"cdp"` 在切换/打开/收起时自动连接或断开 CDP（浏览器进程保留，下次秒连）；自动跟随 `/json/list` 中最新的 page target。浏览器页面坐标按 `document.documentElement.clientWidth/Height` 归一化，忽略浏览器自带的标签栏/地址栏。
 
 ### 3.6 Low Mandatory Label 兼容
 如果插件目录所在位置带 Low 完整性标签（例如某些受限工作区），直接运行其中的 `desktop-helper.exe` 会继承 Low IL，向普通应用 `PostMessage` / 写截图可能被拒。宿主每次调用前自动把 helper 复制到 `%USERPROFILE%\.dsh\dsh-local-desktop\bin\desktop-helper.exe`（Medium IL）再运行；源码目录里的 exe 只是母本。
@@ -234,7 +240,7 @@ DSH 客户端 DesktopPreviewOverlay
 - `PrintWindow` 抓不到某些硬件加速/DirectComposition 窗口的内容（会显示为黑色区域）；这类程序暂无法在预览中正确显示。
 - 高帧率模式只是加速抓帧/编码/传输链路，**无法突破 `PrintWindow` 对高负载 GPU 窗口约 45–65 ms 的单帧耗时上限**；界面中的“实测 fps”才是当前窗口真实帧率。要展示 Blender 等渲染内容，请用外部帧源模式投影其 CPU 渲染输出。
 - **CDP 只适用于 Chromium/Edge 的网页内容**：不含浏览器标签栏、地址栏、原生下载/权限弹窗、原生右键菜单；Edge/Chrome 需支持远程调试端口。自动启动时浏览器在隐藏桌面运行，需要本机有 Edge 或 Chrome；无法操作非浏览器程序。当前一次只连接一个 page target，点击 `target=_blank` 新开的标签页不会自动接管。
-- CDP 默认 `maxWidth=1280, maxHeight=720, quality=80`；如果页面本身不重绘（静态网页）screencast 帧率会显示较低，这是正常按需出帧，不是卡住。
+- CDP 默认 `maxWidth=960, maxHeight=540, quality=60`；如果页面本身不重绘（静态网页）screencast 帧率会显示较低，这是正常按需出帧，不是卡住。
 - **DPI：只保证 DPI-aware 应用**的截图和坐标一致。DPI-unaware 的旧 WinForms/MFC 程序在 125%/150% 缩放下，窗口会被 DPI 虚拟化：`PrintWindow` 出来的内容缩在窗口左上角、右侧/底部出现黑块，按截图归一化坐标点击会偏移或点空。解决办法是在目标程序入口调用 `SetProcessDPIAware()` / `SetProcessDpiAwarenessContext()` 或加 DPI-aware manifest；这类程序暂无自动缩放补偿。
 - 隐藏桌面上的窗口依然会占用系统资源；`desk_close` 只发关闭请求，不强制结束进程。
 - 不是安全沙箱：程序以当前用户权限运行，共享文件系统与剪贴板。

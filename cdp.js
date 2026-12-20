@@ -70,6 +70,8 @@ export function createCdpBridge(options = {}) {
   let targetUrl = ''
   let targetTitle = ''
   let currentPort = 0
+  let currentWsUrl = ''
+  let followTimer = null
   let nextId = 1
   let pending = new Map()
   let frame = null
@@ -206,9 +208,34 @@ export function createCdpBridge(options = {}) {
     await send('Runtime.enable', {}).catch(() => {})
     connected = true
     await refreshViewport().catch(() => {})
-    await send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: 1280, maxHeight: 720, everyNthFrame: 1 })
-    // Some CDP endpoints return startScreencast before the socket state updates.
+    currentWsUrl = wsUrl
+    await send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 960, maxHeight: 540, everyNthFrame: 1 })
     log(`cdp connected port=${port} url=${targetUrl}`)
+    startFollowActiveTarget()
+  }
+
+  // Chromium may open links in a new tab/target. Follow the newest page target
+  // so preview and input stay on the page the user is actually looking at.
+  function startFollowActiveTarget() {
+    if (followTimer) return
+    const tick = async () => {
+      followTimer = null
+      if (!connected || !ws || !isActive()) return
+      try {
+        const t = await findPageTarget(currentPort)
+        if (t && t.wsUrl && t.wsUrl !== currentWsUrl && connected && ws) {
+          log(`cdp follow active target url=${t.url || ''}`)
+          await connect(t.wsUrl, currentPort, t)
+          return
+        }
+      } catch { /* transient; retry below */ }
+      if (connected && ws && isActive()) {
+        followTimer = setTimeout(tick, 900)
+        if (typeof followTimer.unref === 'function') followTimer.unref()
+      }
+    }
+    followTimer = setTimeout(tick, 900)
+    if (typeof followTimer.unref === 'function') followTimer.unref()
   }
 
   async function ensure() {
@@ -433,12 +460,14 @@ export function createCdpBridge(options = {}) {
     intentionalClose = true
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
     if (viewportTimer) { clearTimeout(viewportTimer); viewportTimer = null }
+    if (followTimer) { clearTimeout(followTimer); followTimer = null }
     if (ws) { try { ws.close() } catch { /* ignore */ } }
     ws = null
     resetConnectionState()
     rejectPending('CDP disconnected')
     viewport = null
     currentPort = 0
+    currentWsUrl = ''
     status = 'idle'
     lastError = ''
   }
