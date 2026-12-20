@@ -10,13 +10,19 @@ DeepSeek Harness（DSH）的本机“后台虚拟桌面”插件：在同一个 
 
 ## 安装
 
-从 GitHub 源码安装（DSH web profile）：
+从 npm 安装（DSH web profile / 插件中心一键安装）：
+
+```bash
+dsh plugin --profile web add dsh-local-desktop
+```
+
+也可以从 GitHub 源码安装：
 
 ```bash
 dsh plugin --profile web add github:ab1324569/dsh-local-desktop
 ```
 
-桌面版（desktop profile）请参考文末「在真实 DSH 中安装」。npm 包发布后将在此补充 `dsh plugin --profile web add dsh-local-desktop` 的一键安装命令。
+桌面版（desktop profile）请参考文末「在真实 DSH 中安装」。
 
 ---
 
