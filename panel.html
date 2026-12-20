@@ -28,6 +28,8 @@
   button{font:inherit;color:var(--btn-fg);background:var(--btn-bg);border:1px solid var(--btn-fg);border-radius:6px;padding:6px 12px;cursor:pointer}
   button.primary{background:var(--primary-bg);color:var(--primary-fg);border-color:var(--primary-bg)}
   button:disabled{opacity:.35;cursor:default}
+  select,input[type=text]{font:inherit;color:var(--btn-fg);background:var(--btn-bg);border:1px solid var(--border);border-radius:6px;padding:5px 8px;height:32px}
+  select{cursor:pointer}
   .note{font-size:12px;color:var(--muted);margin-top:8px}
   .ico{width:16px;height:16px;vertical-align:-3px;margin-right:4px;stroke:currentColor}
   body.embed header{display:none}
@@ -47,6 +49,32 @@
   </div>
   <div class="meta" id="meta"></div>
   <div class="note" id="hint">读取独立桌面状态…</div>
+</div>
+
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <strong>预览模式</strong>
+    <span class="muted" id="fpsstat"></span>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <select id="mode" aria-label="预览模式">
+      <option value="standard">标准（低负载）</option>
+      <option value="highfps">高帧率</option>
+      <option value="external">外部帧源</option>
+    </select>
+    <select id="fps" aria-label="目标帧率">
+      <option value="24">24 Hz</option>
+      <option value="30">30 Hz</option>
+      <option value="60">60 Hz</option>
+      <option value="120">120 Hz</option>
+      <option value="255">255 Hz</option>
+    </select>
+  </div>
+  <div class="row" id="externalRow" style="margin-top:8px;display:none">
+    <input id="externalPath" type="text" style="flex:1;min-width:170px" placeholder="外部帧源 PNG / JPG 路径" aria-label="外部帧源路径">
+    <button id="saveExternal" type="button">应用路径</button>
+  </div>
+  <div class="note" id="modeHint">读取预览模式…</div>
 </div>
 
 <div class="card">
@@ -100,6 +128,7 @@ async function refresh(){
     $('open').className = active ? '' : 'primary';
     $('leave').disabled = !active;
     $('leave').className = active ? 'primary' : '';
+    applyConfigUi(j.config || {}, j.stats || null);
     const wins = Array.isArray(h.windows) ? h.windows.filter(w => w.title) : [];
     $('wins').textContent = wins.length ? wins.map(w => `[pid ${w.pid}] ${w.title}  ${w.width}×${w.height}`).join('\n') : '（独立桌面上没有带标题的可见窗口）';
     if (j.latest) {
@@ -115,7 +144,43 @@ async function refresh(){
     $('hint').textContent = String(e && e.message || e);
   }
 }
+function applyConfigUi(cfg, stats){
+  const mode = cfg.mode || 'standard';
+  const fps = Number(cfg.fps) || 30;
+  $('mode').value = mode;
+  $('fps').value = String(fps);
+  $('fps').disabled = mode === 'standard';
+  $('fps').style.opacity = mode === 'standard' ? '.4' : '1';
+  $('externalRow').style.display = mode === 'external' ? 'flex' : 'none';
+  if (document.activeElement !== $('externalPath') && typeof cfg.externalPath === 'string') $('externalPath').value = cfg.externalPath;
+  $('fpsstat').textContent = mode === 'highfps'
+    ? (stats && stats.fps != null ? `实测 ${stats.fps} fps · ${stats.width || '?'}×${stats.height || '?'}` : `目标 ${fps} Hz`)
+    : (mode === 'external' ? '外部只读投影' : '后台 PrintWindow');
+  $('modeHint').textContent = mode === 'standard'
+    ? '标准模式：用 PrintWindow 合成 PNG 预览，约 2 fps，CPU 占用低；适合传统 GDI/WinForms 窗口和日常查看。'
+    : (mode === 'external'
+      ? '外部帧源模式：不抓取隐藏桌面，定时读取上面的图片文件并投影到小窗（只读）。请让外部程序把渲染结果原子替换写入该文件；支持 PNG / JPG / JPEG / WebP / GIF / BMP。'
+      : '高帧率模式：目标帧率可选 24 / 30 / 60 / 120 / 255 Hz，使用快速 JPEG 抓帧和 MJPEG 流；实际帧率受 PrintWindow 抓帧耗时限制，本行右侧显示实测值。');
+}
+async function postConfig(patch){
+  try {
+    const r = await fetch('/dsh-local-desktop/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(patch)});
+    const j = await r.json();
+    if (j && j.ok) {
+      applyConfigUi(j.config || {}, j.stats || null);
+      $('modeHint').textContent = '已保存。' + $('modeHint').textContent;
+    } else if (j && j.error) {
+      $('modeHint').textContent = '设置失败：' + j.error;
+    }
+  } catch (e) {
+    $('modeHint').textContent = '设置失败：' + String(e && e.message || e);
+  }
+}
 $('refresh').addEventListener('click', refresh);
+$('mode').addEventListener('change', () => postConfig({mode: $('mode').value}));
+$('fps').addEventListener('change', () => postConfig({fps: Number($('fps').value)}));
+$('saveExternal').addEventListener('click', () => postConfig({externalPath: $('externalPath').value}));
+$('externalPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') postConfig({externalPath: $('externalPath').value}); });
 $('open').addEventListener('click', async () => {
   try { await fetch('/dsh-local-desktop/open', {method:'POST'}); } catch {}
   setTimeout(refresh, 250);

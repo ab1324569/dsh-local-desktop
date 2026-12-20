@@ -27,6 +27,11 @@ using System.Windows.Forms;
 
 static class DesktopHelper
 {
+    [DllImport("winmm.dll")]
+    static extern uint timeBeginPeriod(uint uMilliseconds);
+    [DllImport("winmm.dll")]
+    static extern uint timeEndPeriod(uint uMilliseconds);
+
     // ---- Win32 constants -------------------------------------------------
     const uint DESKTOP_ALL_ACCESS = 0x000F01FF;
     const uint DESKTOP_READOBJECTS = 0x0001;
@@ -1202,28 +1207,67 @@ static class DesktopHelper
 
     static Dictionary<string, object> CaptureBackgroundTo(IntPtr hDesk, string outPath)
     {
+        return CaptureBackgroundToEx(hDesk, outPath, "png", 85, 1.0, true);
+    }
+
+    // format: "png" (lossless, default) or "jpeg" (fast path for high-FPS preview).
+    // scale: output canvas scale, 0.2..1.0; screenshots stay 1.0.
+    static Dictionary<string, object> CaptureBackgroundToEx(IntPtr hDesk, string outPath, string format, int jpegQuality, double scale, bool watermark)
+    {
         string stage = "bounds";
         Rectangle b = new Rectangle(0, 0, 1, 1);
         int drawn = 0;
+        scale = Math.Max(0.2, Math.Min(1.0, scale));
+        format = (format ?? "png").Trim().ToLowerInvariant();
+        if (format == "jpg") format = "jpeg";
+        jpegQuality = Math.Max(10, Math.Min(100, jpegQuality));
+        int cw = Math.Max(1, (int)Math.Round(b.Width * scale));
+        int ch = Math.Max(1, (int)Math.Round(b.Height * scale));
         try
         {
             string dir = Path.GetDirectoryName(outPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             b = ScreenBounds();
+            cw = Math.Max(1, (int)Math.Round(b.Width * scale));
+            ch = Math.Max(1, (int)Math.Round(b.Height * scale));
             stage = "compose";
             List<Dictionary<string, object>> wins = WindowList(hDesk, true);
-            using (Bitmap bmp = new Bitmap(Math.Max(1, b.Width), Math.Max(1, b.Height), PixelFormat.Format24bppRgb))
+            using (Bitmap bmp = new Bitmap(cw, ch, PixelFormat.Format24bppRgb))
             {
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
+                    if (scale < 1.0)
+                    {
+                        g.InterpolationMode = InterpolationMode.Bilinear;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        g.CompositingQuality = CompositingQuality.HighSpeed;
+                    }
                     using (LinearGradientBrush bg = new LinearGradientBrush(
-                        new Rectangle(0, 0, b.Width, b.Height),
+                        new Rectangle(0, 0, cw, ch),
                         Color.FromArgb(28, 32, 48), Color.FromArgb(11, 13, 22), 90f))
                     {
-                        g.FillRectangle(bg, 0, 0, b.Width, b.Height);
+                        g.FillRectangle(bg, 0, 0, cw, ch);
                     }
                     // WindowList is top -> bottom in z-order; draw bottom -> top.
-                    for (int i = wins.Count - 1; i >= 0; i--)
+                    // Optimization: if the topmost real window covers the whole
+                    // screen (maximized browser/Word/Blender), lower windows are
+                    // completely hidden; skip them so only one PrintWindow runs.
+                    int bottomIndex = wins.Count - 1;
+                    for (int k = 0; k < wins.Count; k++)
+                    {
+                        Dictionary<string, object> kw = wins[k];
+                        int kx = Convert.ToInt32(kw["x"]), ky = Convert.ToInt32(kw["y"]);
+                        int kw2 = Convert.ToInt32(kw["width"]), kh2 = Convert.ToInt32(kw["height"]);
+                        string kt = Convert.ToString(kw["title"] ?? "");
+                        if (kw2 <= 0 || kh2 <= 0 || kw2 > 8000 || kh2 > 8000) continue;
+                        if (string.IsNullOrEmpty(kt) && kw2 <= 120 && kh2 <= 120) continue;
+                        if (kx <= b.Left && ky <= b.Top && kx + kw2 >= b.Right && ky + kh2 >= b.Bottom)
+                        {
+                            bottomIndex = k;
+                            break;
+                        }
+                    }
+                    for (int i = bottomIndex; i >= 0; i--)
                     {
                         Dictionary<string, object> w = wins[i];
                         IntPtr hwnd = new IntPtr(Convert.ToInt64(w["hwnd"]));
@@ -1256,33 +1300,58 @@ static class DesktopHelper
                                 }
                                 if (ok)
                                 {
-                                    g.DrawImage(wb, new Rectangle(x - b.Left, y - b.Top, ww, hh), 0, 0, ww, hh, GraphicsUnit.Pixel);
+                                    Rectangle dst = scale == 1.0
+                                        ? new Rectangle(x - b.Left, y - b.Top, ww, hh)
+                                        : new Rectangle((int)Math.Round((x - b.Left) * scale), (int)Math.Round((y - b.Top) * scale),
+                                            (int)Math.Round(ww * scale), (int)Math.Round(hh * scale));
+                                    g.DrawImage(wb, dst, 0, 0, ww, hh, GraphicsUnit.Pixel);
                                     drawn++;
                                 }
                             }
                         }
                         catch { }
                     }
-                    try
+                    if (watermark)
                     {
-                        using (Font f = new Font("Microsoft YaHei UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel))
-                        using (SolidBrush br = new SolidBrush(Color.FromArgb(110, 170, 186, 220)))
+                        try
                         {
-                            g.DrawString("虚拟桌面 · 后台运行（不切屏）", f, br, 16f, b.Height - 30f);
+                            using (Font f = new Font("Microsoft YaHei UI", Math.Max(9f, 13f * (float)scale), FontStyle.Regular, GraphicsUnit.Pixel))
+                            using (SolidBrush br = new SolidBrush(Color.FromArgb(110, 170, 186, 220)))
+                            {
+                                g.DrawString("虚拟桌面 · 后台运行（不切屏）", f, br, 16f * (float)scale, ch - 30f * (float)scale);
+                            }
                         }
+                        catch { }
                     }
-                    catch { }
                 }
                 stage = "save";
                 using (MemoryStream ms = new MemoryStream())
                 {
-                    bmp.Save(ms, ImageFormat.Png);
+                    if (format == "jpeg")
+                    {
+                        ImageCodecInfo enc = null;
+                        foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders())
+                        {
+                            if (c.MimeType == "image/jpeg") { enc = c; break; }
+                        }
+                        if (enc != null)
+                        {
+                            using (EncoderParameters ep = new EncoderParameters(1))
+                            {
+                                ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)jpegQuality);
+                                bmp.Save(ms, enc, ep);
+                            }
+                        }
+                        else bmp.Save(ms, ImageFormat.Jpeg);
+                    }
+                    else bmp.Save(ms, ImageFormat.Png);
                     File.WriteAllBytes(outPath, ms.ToArray());
                 }
             }
             Dictionary<string, object> d = new Dictionary<string, object>();
-            d["width"] = b.Width; d["height"] = b.Height; d["left"] = b.Left; d["top"] = b.Top;
+            d["width"] = cw; d["height"] = ch; d["left"] = b.Left; d["top"] = b.Top;
             d["windows"] = drawn;
+            d["format"] = format; d["scale"] = scale;
             return d;
         }
         catch (Exception ex)
@@ -1922,22 +1991,45 @@ static class DesktopHelper
         finally { CloseDesktop(h); }
     }
 
-    // Long-running preview daemon: captures the hidden desktop every intervalMs
-    // with PrintWindow (no screen switch) and atomically replaces `path`.
+    // Long-running preview daemon: captures the hidden desktop with PrintWindow
+    // (no screen switch) and atomically replaces `path`.
+    // Default mode: PNG every intervalMs (>=120ms) for compatibility.
+    // High-FPS mode: caller may pass format:"jpeg", intervalMs down to 1,
+    // jpegQuality, scale and a statsFile; the loop continuously writes JPEG
+    // frames using a 1ms timer resolution and records measured FPS.
     static object CmdPreview()
     {
         string name = DesktopName;
         string outPath = S("path", "");
         if (outPath.Length == 0) throw new Exception("path 不能为空");
         string stopFile = S("stopFile", "");
-        int interval = Math.Max(120, Math.Min(5000, I("intervalMs", 450)));
+        string format = S("format", "png").Trim().ToLowerInvariant();
+        if (format == "jpg") format = "jpeg";
+        if (format != "jpeg") format = "png";
+        int interval = format == "jpeg"
+            ? Math.Max(1, Math.Min(5000, I("intervalMs", 33)))
+            : Math.Max(120, Math.Min(5000, I("intervalMs", 450)));
+        int targetFps = Math.Max(1, Math.Min(1000, I("fps", 1000 / Math.Max(1, interval))));
+        int jpegQuality = Math.Max(20, Math.Min(100, I("jpegQuality", 82)));
+        double scale = Math.Max(0.2, Math.Min(1.0, D("scale", 1.0)));
+        bool watermark = I("watermark", format == "png" ? 1 : 0) != 0;
+        string statsFile = S("statsFile", "");
         int maxMs = Math.Max(1000, Math.Min(3600000, I("maxMs", 1200000)));
         string tmp = outPath + ".tmp";
         IntPtr hDesk = EnsureDesktop(name);
         Stopwatch sw = Stopwatch.StartNew();
         int frames = 0;
+        double lastFrameMs = 0;
+        int lastW = 0, lastH = 0;
+        long nextStatsAt = 0;
+        bool timerRaised = false;
+        if (interval < 50)
+        {
+            try { timeBeginPeriod(1); timerRaised = true; } catch { }
+        }
         try
         {
+            double nextDueMs = 0;
             while (true)
             {
                 if (stopFile.Length > 0 && File.Exists(stopFile)) break;
@@ -1945,8 +2037,12 @@ static class DesktopHelper
                 try
                 {
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    CaptureBackgroundTo(hDesk, tmp);
-                    // Atomic replace so HTTP readers never see a missing live.png
+                    Stopwatch frameSw = Stopwatch.StartNew();
+                    Dictionary<string, object> cap = CaptureBackgroundToEx(hDesk, tmp, format, jpegQuality, scale, watermark);
+                    frameSw.Stop();
+                    lastFrameMs = frameSw.Elapsed.TotalMilliseconds;
+                    try { lastW = Convert.ToInt32(cap["width"]); lastH = Convert.ToInt32(cap["height"]); } catch { }
+                    // Atomic replace so HTTP readers never see a missing/partial frame
                     // between File.Delete and File.Move.
                     if (!MoveFileExW(tmp, outPath, 0x1 | 0x8))
                     {
@@ -1956,20 +2052,57 @@ static class DesktopHelper
                     frames++;
                 }
                 catch { }
-                int waited = 0;
-                while (waited < interval)
+                long nowMs = sw.ElapsedMilliseconds;
+                if (statsFile.Length > 0 && nowMs >= nextStatsAt)
+                {
+                    try
+                    {
+                        Dictionary<string, object> st = new Dictionary<string, object>();
+                        st["frames"] = frames;
+                        st["elapsedMs"] = nowMs;
+                        st["fps"] = nowMs > 0 ? Math.Round(frames * 1000.0 / nowMs, 1) : 0;
+                        st["targetFps"] = targetFps;
+                        st["lastFrameMs"] = Math.Round(lastFrameMs, 1);
+                        st["intervalMs"] = interval;
+                        st["format"] = format;
+                        st["width"] = lastW; st["height"] = lastH;
+                        st["scale"] = scale;
+                        string statsTmp = statsFile + ".tmp";
+                        File.WriteAllText(statsTmp, serializer.Serialize(st), new UTF8Encoding(false));
+                        if (File.Exists(statsFile)) File.Delete(statsFile);
+                        File.Move(statsTmp, statsFile);
+                        nextStatsAt = nowMs + 500;
+                    }
+                    catch { }
+                }
+                // Target-rate pacing. If capture is already slower than the
+                // requested interval, run back-to-back and report the real FPS.
+                double due = nextDueMs + interval;
+                double nowFine = sw.Elapsed.TotalMilliseconds;
+                if (due <= nowFine) { nextDueMs = nowFine; continue; }
+                nextDueMs = due;
+                double remain = due - sw.Elapsed.TotalMilliseconds;
+                if (remain > 2.0) Thread.Sleep((int)(remain - 1.0));
+                while (remain > 0)
                 {
                     if (stopFile.Length > 0 && File.Exists(stopFile)) break;
                     if (sw.ElapsedMilliseconds > maxMs) break;
-                    int step = Math.Min(100, interval - waited);
-                    Thread.Sleep(step);
-                    waited += step;
+                    remain = due - sw.Elapsed.TotalMilliseconds;
+                    if (remain > 1.0) { Thread.Sleep(1); continue; }
+                    if (remain > 0) Thread.SpinWait(200);
                 }
             }
         }
-        finally { CloseDesktop(hDesk); }
+        finally
+        {
+            if (timerRaised) { try { timeEndPeriod(1); } catch { } }
+            CloseDesktop(hDesk);
+        }
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["ok"] = true; r["desktop"] = name; r["frames"] = frames; r["background"] = true;
+        r["fps"] = sw.ElapsedMilliseconds > 0 ? Math.Round(frames * 1000.0 / sw.ElapsedMilliseconds, 1) : 0;
+        r["targetFps"] = targetFps; r["lastFrameMs"] = Math.Round(lastFrameMs, 1);
+        r["format"] = format; r["width"] = lastW; r["height"] = lastH; r["scale"] = scale;
         return r;
     }
 

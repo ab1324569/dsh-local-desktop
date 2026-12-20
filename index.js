@@ -15,7 +15,7 @@ import {
   appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const name = 'dsh-local-desktop'
@@ -31,6 +31,11 @@ const REQ_DIR = join(DATA_DIR, 'req')
 const SHOTS_DIR = join(DATA_DIR, 'shots')
 const LATEST_PNG = join(DATA_DIR, 'latest.png')
 const LIVE_PNG = join(DATA_DIR, 'live.png')
+const LIVE_FAST = join(DATA_DIR, 'live.fast.jpg')
+const PREVIEW_STATS = join(DATA_DIR, 'preview-stats.json')
+const PREVIEW_SETTINGS = join(DATA_DIR, 'preview-settings.json')
+const EXTERNAL_DIR = join(DATA_DIR, 'external')
+const EXTERNAL_DEFAULT = join(EXTERNAL_DIR, 'frame.png')
 const PREVIEW_REQ = join(DATA_DIR, 'preview-req.json')
 const PREVIEW_STOP = join(DATA_DIR, 'preview-stop.txt')
 const HELD_KEYS_FILE = join(DATA_DIR, 'held-keys.json')
@@ -42,8 +47,18 @@ const VISUAL_CMDS = new Set([
   'copyselection', 'launch', 'close',
 ])
 
+// Preview modes:
+//   standard  - existing PrintWindow PNG loop (low load, ~2 fps)
+//   highfps   - target-rate fast JPEG capture (target FPS from FPS_CHOICES)
+//   external  - project frames written by another program to a local image file
+const PREVIEW_MODES = ['standard', 'highfps', 'external']
+const FPS_CHOICES = [24, 30, 60, 120, 255]
+const HIGHFPS_SCALES = { 24: 1.0, 30: 0.85, 60: 0.6, 120: 0.5, 255: 0.375 }
+const DEFAULT_PREVIEW_SETTINGS = { mode: 'standard', fps: 30, externalPath: EXTERNAL_DEFAULT }
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'])
+
 function ensureDirs() {
-  for (const d of [DATA_DIR, REQ_DIR, SHOTS_DIR]) {
+  for (const d of [DATA_DIR, REQ_DIR, SHOTS_DIR, EXTERNAL_DIR]) {
     try { mkdirSync(d, { recursive: true }) } catch { /* ignore */ }
   }
 }
@@ -92,6 +107,63 @@ function stamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`
 }
 
+function clampFps(v) {
+  const n = Number(v)
+  return FPS_CHOICES.includes(Math.round(n)) ? Math.round(n) : DEFAULT_PREVIEW_SETTINGS.fps
+}
+
+function normalizeExternalPath(v) {
+  let raw = typeof v === 'string' ? v.trim() : ''
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+    raw = raw.slice(1, -1).trim()
+  }
+  if (!raw) raw = EXTERNAL_DEFAULT
+  return isAbsolute(raw) ? resolve(raw) : resolve(DATA_DIR, raw)
+}
+
+function loadPreviewSettings() {
+  const out = { ...DEFAULT_PREVIEW_SETTINGS }
+  try {
+    const j = JSON.parse(readFileSync(PREVIEW_SETTINGS, 'utf8'))
+    if (j && typeof j === 'object') {
+      if (PREVIEW_MODES.includes(j.mode)) out.mode = j.mode
+      out.fps = clampFps(j.fps)
+      if (typeof j.externalPath === 'string' && j.externalPath.trim()) out.externalPath = normalizeExternalPath(j.externalPath)
+    }
+  } catch { /* first run or corrupt file: defaults */ }
+  return out
+}
+
+function savePreviewSettings(s) {
+  try {
+    ensureDirs()
+    writeFileSync(PREVIEW_SETTINGS, JSON.stringify(s, null, 2), 'utf8')
+  } catch { /* ignore */ }
+}
+
+function imageMimeForPath(p, buf) {
+  const e = extname(String(p || '')).toLowerCase()
+  if (e === '.png') return 'image/png'
+  if (e === '.jpg' || e === '.jpeg' || e === '.jfif') return 'image/jpeg'
+  if (e === '.webp') return 'image/webp'
+  if (e === '.gif') return 'image/gif'
+  if (e === '.bmp') return 'image/bmp'
+  if (buf && buf.length >= 4) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png'
+    if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg'
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif'
+    if (buf[0] === 0x52 && buf[1] === 0x49 && buf[8] === 0x57 && buf[9] === 0x45) return 'image/webp'
+  }
+  return 'application/octet-stream'
+}
+
+function readPreviewStats() {
+  try {
+    const j = JSON.parse(readFileSync(PREVIEW_STATS, 'utf8'))
+    return j && typeof j === 'object' ? j : null
+  } catch { return null }
+}
+
 export function apply(ctx, config = {}) {
   ensureDirs()
   const DESKTOP = typeof config.desktopName === 'string' && /^[A-Za-z0-9_.-]{1,60}$/.test(config.desktopName)
@@ -107,6 +179,17 @@ export function apply(ctx, config = {}) {
   let previewProc = null
   let previewStartedAt = 0
   let previewEpoch = 0      // bumped on every explicit leave/stop; guards stale starts
+  let previewSettings = loadPreviewSettings()
+  let configEpoch = 0       // bumped whenever preview mode/fps/source changes
+
+  function publicPreviewConfig() {
+    return {
+      mode: previewSettings.mode,
+      fps: previewSettings.fps,
+      externalPath: previewSettings.externalPath,
+      defaultExternalPath: EXTERNAL_DEFAULT,
+    }
+  }
 
   function rawCall(req, timeout = 45000) {
     const bin = helperBinary()
@@ -140,6 +223,7 @@ export function apply(ctx, config = {}) {
       previewProc = null
     }
     previewStartedAt = 0
+    try { rmSync(PREVIEW_STATS, { force: true }) } catch { /* ignore */ }
   }
 
   function ensurePreviewDaemon() {
@@ -147,23 +231,43 @@ export function apply(ctx, config = {}) {
     // late /live.png poll from the client overlay after /leave or
     // desk_switch_desktop("main") must never resurrect the daemon.
     if (disposed || !sticky) return
+    // External frame source mode reads frames written by another program;
+    // it never launches the capture daemon.
+    if (previewSettings.mode === 'external') return
     if (previewProc && previewProc.exitCode === null && !previewProc.killed) return
     const bin = helperBinary()
     if (!bin) return
     try {
       try { rmSync(PREVIEW_STOP, { force: true }) } catch { /* ignore */ }
+      const fast = previewSettings.mode === 'highfps'
+      const fps = clampFps(previewSettings.fps)
+      const intervalMs = fast ? Math.max(1, Math.round(1000 / fps)) : 450
       const payload = {
         cmd: 'preview', desktop: DESKTOP, stateFile: HELD_KEYS_FILE,
-        path: LIVE_PNG, stopFile: PREVIEW_STOP, intervalMs: 450, maxMs: 1200000,
+        path: fast ? LIVE_FAST : LIVE_PNG,
+        stopFile: PREVIEW_STOP, intervalMs, maxMs: 1200000,
+        format: fast ? 'jpeg' : 'png',
+        jpegQuality: fast ? 82 : 85,
+        scale: fast ? (HIGHFPS_SCALES[fps] || 1.0) : 1.0,
+        watermark: fast ? 0 : 1,
+        fps: fast ? fps : Math.round(1000 / intervalMs),
+        statsFile: fast ? PREVIEW_STATS : '',
       }
       writeFileSync(PREVIEW_REQ, JSON.stringify(payload), 'utf8')
       const child = spawn(bin, [PREVIEW_REQ], { windowsHide: true, stdio: 'ignore' })
       previewProc = child
       previewStartedAt = Date.now()
+      try { rmSync(PREVIEW_STATS, { force: true }) } catch { /* ignore */ }
       child.on('error', () => { if (previewProc === child) previewProc = null })
       child.on('exit', () => { if (previewProc === child) previewProc = null })
       if (typeof child.unref === 'function') child.unref()
     } catch { /* preview is best-effort; tools still work */ }
+  }
+
+  function restartPreviewDaemonIfNeeded() {
+    configEpoch++
+    stopPreviewDaemon()
+    if (sticky) ensurePreviewDaemon()
   }
 
   function showPreview() {
@@ -518,7 +622,7 @@ export function apply(ctx, config = {}) {
       {},
       () => {
         const r = call({ cmd: 'status' })
-        return { ...r, previewVisible: sticky, message: messageFor('status', r) }
+        return { ...r, previewVisible: sticky, previewConfig: publicPreviewConfig(), previewStats: readPreviewStats(), message: messageFor('status', r) }
       })
 
     reg('desk_switch_desktop',
@@ -921,7 +1025,69 @@ export function apply(ctx, config = {}) {
             leaveAfterMs = AUTO_LEAVE_MS
             ensurePreviewDaemon()
             armWatchdog()
-            send(200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, previewVisible: true }))
+            send(200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, previewVisible: true, config: publicPreviewConfig() }))
+            return
+          }
+          if (req.method === 'POST' && path === '/dsh-local-desktop/config') {
+            const finish = (obj, code) => {
+              try { send(code || 200, 'application/json; charset=utf-8', JSON.stringify(obj)) } catch { /* ignore */ }
+            }
+            if (typeof req.on !== 'function') { finish({ ok: false, error: 'unsupported request' }, 400); return }
+            let done = false
+            let size = 0
+            const chunks = []
+            const fail = (code, msg) => {
+              if (done) return
+              done = true
+              finish({ ok: false, error: msg }, code)
+            }
+            req.on('data', (chunk) => {
+              if (done) return
+              const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+              size += b.length
+              if (size > 16384) { fail(413, 'config too large'); try { req.destroy() } catch { /* ignore */ } return }
+              chunks.push(b)
+            })
+            req.on('error', () => fail(400, 'request error'))
+            req.on('end', () => {
+              if (done) return
+              done = true
+              let msg
+              try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { finish({ ok: false, error: 'invalid json' }, 400); return }
+              try {
+                if (!msg || typeof msg !== 'object') throw new Error('config must be an object')
+                const next = { ...previewSettings }
+                let changed = false
+                if (Object.prototype.hasOwnProperty.call(msg, 'mode')) {
+                  const m = String(msg.mode || '').trim().toLowerCase()
+                  if (!PREVIEW_MODES.includes(m)) throw new Error('mode 只能是 standard / highfps / external')
+                  if (next.mode !== m) { next.mode = m; changed = true }
+                }
+                if (Object.prototype.hasOwnProperty.call(msg, 'fps')) {
+                  const f = Number(msg.fps)
+                  if (!FPS_CHOICES.includes(f)) throw new Error(`fps 只能是 ${FPS_CHOICES.join(' / ')}`)
+                  if (next.fps !== f) { next.fps = f; changed = true }
+                }
+                if (Object.prototype.hasOwnProperty.call(msg, 'externalPath')) {
+                  const raw = typeof msg.externalPath === 'string' ? msg.externalPath.trim() : ''
+                  const p = normalizeExternalPath(raw)
+                  if (p.length > 1000) throw new Error('externalPath 太长')
+                  if (!IMAGE_EXTS.has(extname(p).toLowerCase())) throw new Error('外部帧源只支持 png / jpg / jpeg / webp / gif / bmp 文件')
+                  if (next.externalPath !== p) { next.externalPath = p; changed = true }
+                  try { mkdirSync(dirname(p), { recursive: true }) } catch { /* ignore */ }
+                }
+                if (changed) {
+                  previewSettings = next
+                  savePreviewSettings(next)
+                  restartPreviewDaemonIfNeeded()
+                  lastActivity = Date.now()
+                  audit('preview-config', true, `mode=${next.mode} fps=${next.fps} external=${next.externalPath}`)
+                }
+                finish({ ok: true, config: publicPreviewConfig(), fpsChoices: FPS_CHOICES, stats: readPreviewStats() }, 200)
+              } catch (e) {
+                finish({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400)
+              }
+            })
             return
           }
           if (req.method === 'POST' && path === '/dsh-local-desktop/input') {
@@ -976,6 +1142,7 @@ export function apply(ctx, config = {}) {
               send(200, 'application/json; charset=utf-8', JSON.stringify({
                 ok: true, sticky, previewVisible: sticky, mode: 'background',
                 autoLeaveMs: sticky ? leaveAfterMs : AUTO_LEAVE_MS, latest, live, liveMtime,
+                config: publicPreviewConfig(), fpsChoices: FPS_CHOICES, stats: readPreviewStats(),
               }))
               return
             }
@@ -983,7 +1150,8 @@ export function apply(ctx, config = {}) {
             send(200, 'application/json; charset=utf-8', JSON.stringify({
               ok: !!r.ok, sticky, previewVisible: sticky, shared: false, sharedFallback: false,
               mode: 'background', autoLeaveMs: sticky ? leaveAfterMs : AUTO_LEAVE_MS,
-              latest, live, liveMtime, helper: r,
+              latest, live, liveMtime, config: publicPreviewConfig(), fpsChoices: FPS_CHOICES,
+              stats: readPreviewStats(), helper: r,
             }))
             return
           }
@@ -1002,6 +1170,81 @@ export function apply(ctx, config = {}) {
             let buf
             try { buf = readFileSync(LIVE_PNG) } catch { send(404, 'text/plain; charset=utf-8', 'no live frame yet'); return }
             send(200, 'image/png', buf)
+            return
+          }
+          if (path === '/dsh-local-desktop/live.fast.jpg') {
+            if (!sticky) { send(404, 'text/plain; charset=utf-8', 'preview is closed'); return }
+            if (previewSettings.mode !== 'highfps') { send(409, 'text/plain; charset=utf-8', 'highfps mode is not active'); return }
+            ensurePreviewDaemon()
+            if (!existsSync(LIVE_FAST)) { send(404, 'text/plain; charset=utf-8', 'no live frame yet'); return }
+            let buf
+            try { buf = readFileSync(LIVE_FAST) } catch { send(404, 'text/plain; charset=utf-8', 'no live frame yet'); return }
+            send(200, 'image/jpeg', buf)
+            return
+          }
+          if (path === '/dsh-local-desktop/external-frame') {
+            if (!sticky) { send(404, 'text/plain; charset=utf-8', 'preview is closed'); return }
+            if (previewSettings.mode !== 'external') { send(409, 'text/plain; charset=utf-8', 'external mode is not active'); return }
+            let buf
+            try { buf = readFileSync(previewSettings.externalPath) } catch { send(404, 'text/plain; charset=utf-8', 'external frame not found'); return }
+            send(200, imageMimeForPath(previewSettings.externalPath, buf), buf)
+            return
+          }
+          if (path === '/dsh-local-desktop/stream.mjpg') {
+            if (!sticky) { send(404, 'text/plain; charset=utf-8', 'preview is closed'); return }
+            if (previewSettings.mode === 'standard') { send(409, 'text/plain; charset=utf-8', 'stream is only for highfps/external mode'); return }
+            ensurePreviewDaemon()
+            const fpsNow = clampFps(previewSettings.fps)
+            const streamEpoch = configEpoch
+            const interval = Math.max(1, Math.floor(1000 / fpsNow))
+            res.writeHead(200, {
+              'Content-Type': 'multipart/x-mixed-replace; boundary=dshframe',
+              'Cache-Control': 'no-store, no-cache, must-revalidate',
+              'Pragma': 'no-cache',
+              'Connection': 'keep-alive',
+              'X-Accel-Buffering': 'no',
+            })
+            let closed = false
+            let timer = null
+            let nextAt = Date.now()
+            let lastSig = ''
+            let streamMime = ''
+            const cleanup = () => {
+              if (closed) return
+              closed = true
+              if (timer) { clearTimeout(timer); timer = null }
+              try { res.end() } catch { /* ignore */ }
+            }
+            try { req.on('close', cleanup) } catch { /* ignore */ }
+            try { req.on('error', cleanup) } catch { /* ignore */ }
+            try { res.on('close', cleanup) } catch { /* ignore */ }
+            try { res.on('error', cleanup) } catch { /* ignore */ }
+            const pump = () => {
+              if (closed) return
+              if (!sticky || configEpoch !== streamEpoch || previewSettings.mode === 'standard') { cleanup(); return }
+              try {
+                const src = previewSettings.mode === 'highfps' ? LIVE_FAST : previewSettings.externalPath
+                const st = statSync(src)
+                if (st.isFile() && st.size > 0 && st.size <= 32 * 1024 * 1024) {
+                  const sig = `${st.mtimeMs}:${st.size}`
+                  if (sig !== lastSig) {
+                    lastSig = sig
+                    const buf = readFileSync(src)
+                    if (buf.length > 0) {
+                      if (!streamMime) streamMime = imageMimeForPath(src, buf)
+                      res.write(`--dshframe\r\nContent-Type: ${streamMime}\r\nContent-Length: ${buf.length}\r\n\r\n`)
+                      res.write(buf)
+                      res.write('\r\n')
+                    }
+                  }
+                }
+              } catch { lastSig = '' }
+              const now = Date.now()
+              nextAt += interval
+              if (nextAt <= now) nextAt = now + interval
+              timer = setTimeout(pump, Math.max(1, nextAt - now))
+            }
+            pump()
             return
           }
           if (path === '/dsh-local-desktop/latest.png') {

@@ -152,6 +152,27 @@ window.__ModuleLoader__.load({
           lineHeight: '18px', padding: '2px 5px', borderRadius: '4px', cursor: 'pointer',
           flex: '0 0 auto',
         },
+        toolbar: {
+          flex: '0 0 auto', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px',
+          padding: '3px 6px', background: C.bar, borderBottom: `1px solid ${C.innerLine}`,
+          userSelect: 'none', minHeight: '26px',
+        },
+        select: {
+          font: '10px "Segoe UI","Microsoft YaHei",system-ui,sans-serif', color: C.text,
+          background: C.bg, border: `1px solid ${C.border}`, borderRadius: '4px',
+          height: '20px', padding: '0 3px', cursor: 'pointer', colorScheme: dark ? 'dark' : 'light',
+          outline: 'none', flex: '0 0 auto',
+        },
+        pathInput: {
+          font: '10px "Segoe UI","Microsoft YaHei",system-ui,sans-serif', color: C.text,
+          background: C.bg, border: `1px solid ${C.border}`, borderRadius: '4px',
+          height: '20px', padding: '0 5px', minWidth: '100px', flex: '1 1 120px',
+          outline: 'none', colorScheme: dark ? 'dark' : 'light',
+        },
+        stat: {
+          fontSize: '10px', color: C.muted, whiteSpace: 'nowrap', marginLeft: 'auto',
+          flex: '0 0 auto',
+        },
         body: {
           position: 'relative', flex: '1 1 auto', minHeight: 0,
           background: C.body, overflow: 'hidden',
@@ -200,6 +221,10 @@ window.__ModuleLoader__.load({
       const [pos, setPos] = React.useState(null) // null = anchored bottom-right; {left, top} after dragging
       const [focused, setFocused] = React.useState(false)
       const [dark, setDark] = React.useState(systemDark())
+      const [cfg, setCfg] = React.useState({
+        mode: 'standard', fps: 30, externalPath: '', stats: null,
+        fpsChoices: [24, 30, 60, 120, 255],
+      })
       const imgRef = React.useRef(null)
       const cardRef = React.useRef(null)
       const dragRef = React.useRef(null)
@@ -288,6 +313,21 @@ window.__ModuleLoader__.load({
             const j = await r.json()
             if (!alive || !j) return
             setVisible(!!(j.previewVisible || j.sticky))
+            if (j.config && typeof j.config === 'object') {
+              setCfg((prev) => {
+                const modes = ['standard', 'highfps', 'external']
+                const choices = Array.isArray(j.fpsChoices) && j.fpsChoices.length ? j.fpsChoices : prev.fpsChoices
+                const next = {
+                  ...prev,
+                  mode: modes.includes(j.config.mode) ? j.config.mode : prev.mode,
+                  fps: Number(j.config.fps) || prev.fps,
+                  externalPath: typeof j.config.externalPath === 'string' ? j.config.externalPath : prev.externalPath,
+                  fpsChoices: choices,
+                  stats: j.stats && typeof j.stats === 'object' ? j.stats : null,
+                }
+                return next
+              })
+            }
           } catch { /* ignore */ }
         }
         poll()
@@ -295,13 +335,51 @@ window.__ModuleLoader__.load({
         return () => { alive = false; clearInterval(timer) }
       }, [])
 
-      // Stream live frames as blobs to avoid flicker / blank frames while
-      // keeping cache disabled.
+      const sendConfig = (patch) => {
+        try {
+          fetch(API + '/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(patch || {}),
+          }).then((r) => r.json()).then((j) => {
+            if (!j || !j.ok || !j.config) return
+            setCfg((prev) => ({
+              ...prev,
+              mode: j.config.mode, fps: j.config.fps,
+              externalPath: j.config.externalPath,
+              fpsChoices: Array.isArray(j.fpsChoices) && j.fpsChoices.length ? j.fpsChoices : prev.fpsChoices,
+              stats: j.stats && typeof j.stats === 'object' ? j.stats : prev.stats,
+            }))
+          }).catch(() => { /* ignore */ })
+        } catch { /* ignore */ }
+      }
+
+      // Frame transport:
+      //  - standard: fetch PNG blobs every 450ms (compatible with v0.5.x)
+      //  - highfps / external: one long-lived MJPEG <img> stream pushed by the
+      //    host at the selected 24/30/60/120/255 Hz cadence (no per-frame JS
+      //    fetch/objectURL overhead).
       React.useEffect(() => {
         if (!visible) return undefined
         let stopped = false
         let timer = null
         let lastUrl = null
+        const mode = cfg.mode || 'standard'
+        const clearImg = () => {
+          const el = imgRef.current
+          if (!el) return
+          try { if (typeof el.removeAttribute === 'function') el.removeAttribute('src'); else el.src = '' } catch { /* ignore */ }
+        }
+        if (mode !== 'standard') {
+          clearImg()
+          setReady(false)
+          const src = API + '/stream.mjpg?t=' + Date.now() + '&mode=' + encodeURIComponent(mode) + '&fps=' + encodeURIComponent(cfg.fps || 30)
+          if (imgRef.current) imgRef.current.src = src
+          return () => {
+            stopped = true
+            clearImg()
+          }
+        }
         const tick = async () => {
           try {
             const r = await fetch(API + '/live.png?t=' + Date.now(), { cache: 'no-store' })
@@ -322,8 +400,9 @@ window.__ModuleLoader__.load({
           stopped = true
           if (timer) clearTimeout(timer)
           if (lastUrl) URL.revokeObjectURL(lastUrl)
+          clearImg()
         }
-      }, [visible])
+      }, [visible, cfg.mode, cfg.fps, cfg.externalPath])
 
       // Wheel must be a non-passive native listener so preventDefault works and
       // the DSH page behind the preview does not scroll.
@@ -549,6 +628,13 @@ window.__ModuleLoader__.load({
       const bodyStyleNow = focused
         ? { ...S.body, boxShadow: `inset 0 0 0 1px ${C.accent}` }
         : S.body
+      const modeNow = cfg.mode || 'standard'
+      const externalNow = modeNow === 'external'
+      const headerHint = externalNow
+        ? '外部帧源 · 只读展示'
+        : (modeNow === 'highfps' ? `高帧率 · 目标 ${cfg.fps || 30}Hz` : '拖标题移动 · 点击画面操控')
+      const fpsOptions = Array.isArray(cfg.fpsChoices) && cfg.fpsChoices.length ? cfg.fpsChoices : [24, 30, 60, 120, 255]
+      const statNow = cfg.stats && Number.isFinite(Number(cfg.stats.fps)) ? Number(cfg.stats.fps) : null
       return h('div', {
         ref: cardRef,
         style: cardStyleNow,
@@ -568,7 +654,7 @@ window.__ModuleLoader__.load({
             h('span', { style: S.title }, '虚拟桌面'),
           ),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 } },
-            h('span', { style: S.hint, title: '点击画面可直接操控虚拟桌面；拖标题栏移动，拖右下角缩放' }, '拖标题移动 · 点击画面操控'),
+            h('span', { style: S.hint, title: '点击画面可直接操控虚拟桌面；拖标题栏移动，拖右下角缩放' }, headerHint),
             h('button', {
               type: 'button', onClick: hide,
               title: '隐藏小窗（可点右下角“打开虚拟桌面”重新打开）',
@@ -576,12 +662,58 @@ window.__ModuleLoader__.load({
             }, '隐藏'),
           ),
         ),
+        h('div', { style: S.toolbar, 'data-dsh-local-desktop': 'toolbar' },
+          h('select', {
+            style: S.select, value: modeNow, title: '预览模式：标准 / 高帧率 / 外部帧源',
+            'aria-label': '预览模式',
+            'data-role': 'mode',
+            onChange: (e) => sendConfig({ mode: e && e.target ? e.target.value : 'standard' }),
+          },
+            h('option', { value: 'standard' }, '标准'),
+            h('option', { value: 'highfps' }, '高帧率'),
+            h('option', { value: 'external' }, '外部帧源'),
+          ),
+          modeNow === 'standard' ? null : h('select', {
+            style: S.select, value: String(cfg.fps || 30), title: '目标/刷新帧率',
+            'aria-label': '目标帧率',
+            'data-role': 'fps',
+            onChange: (e) => sendConfig({ fps: Number(e && e.target ? e.target.value : 30) }),
+          }, fpsOptions.map((f) => h('option', { key: String(f), value: String(f) }, `${f} Hz`))),
+          externalNow ? h('input', {
+            key: 'ext:' + String(cfg.externalPath || ''),
+            type: 'text',
+            style: S.pathInput,
+            defaultValue: cfg.externalPath || '',
+            placeholder: '外部帧 PNG 路径',
+            title: '外部帧源文件路径（PNG / JPG / WebP；建议由外部程序原子写入）',
+            'aria-label': '外部帧源路径',
+            'data-role': 'externalPath',
+            onBlur: (e) => { if (e && e.target) sendConfig({ externalPath: e.target.value }) },
+            onKeyDown: (e) => {
+              if (e && e.key === 'Enter') {
+                e.preventDefault()
+                const el = e.currentTarget
+                if (e.target && e.target.value != null) sendConfig({ externalPath: e.target.value })
+                else if (el && typeof el.blur === 'function') el.blur()
+              } else if (e && typeof e.stopPropagation === 'function') {
+                e.stopPropagation()
+              }
+            },
+          }) : null,
+          externalNow
+            ? h('span', { style: S.stat, 'data-role': 'stat' }, '只读')
+            : (modeNow === 'highfps'
+              ? h('span', { style: S.stat, 'data-role': 'stat' }, statNow != null ? `实测 ${statNow} fps` : `目标 ${cfg.fps || 30} Hz`)
+              : null),
+        ),
         h('div', { style: bodyStyleNow },
           h('img', {
             ref: imgRef,
             alt: '虚拟桌面实时预览',
             draggable: false,
             style: { ...S.img, opacity: ready ? 1 : 0 },
+            onLoad: () => setReady(true),
+            onError: () => setReady(false),
           }),
           h('textarea', {
             ref: inputRef,
@@ -590,8 +722,8 @@ window.__ModuleLoader__.load({
             autoCapitalize: 'off',
             autoCorrect: 'off',
             autoComplete: 'off',
-            tabIndex: 0,
-            style: S.input,
+            tabIndex: externalNow ? -1 : 0,
+            style: externalNow ? { ...S.input, pointerEvents: 'none', cursor: 'default' } : S.input,
             onPointerDown,
             onPointerMove,
             onPointerUp,
@@ -604,7 +736,7 @@ window.__ModuleLoader__.load({
             onFocus: () => setFocused(true),
             onBlur: () => setFocused(false),
           }),
-          ready ? null : h('div', { style: S.placeholder }, '正在连接…'),
+          ready ? null : h('div', { style: S.placeholder }, externalNow ? '等待外部帧源…' : '正在连接…'),
         ),
       )
     }

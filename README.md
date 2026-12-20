@@ -1,4 +1,4 @@
-# dsh-local-desktop v0.5.1
+# dsh-local-desktop v0.6.0
 
 DeepSeek Harness（DSH）的本机“后台虚拟桌面”插件：在同一个 Windows 的**隐藏桌面对象** `WinSta0\DSHDesktop-Main` 里启动和操作 GUI 程序，**全程不调用 `SwitchDesktop`、不切屏、不全屏**；DSH 页面右下角会显示一个**可拖动、可缩放、可直接操控的小窗实时预览**（像画中画 PiP），用户的主屏幕、鼠标、键盘焦点都不受影响。
 
@@ -27,6 +27,15 @@ dsh plugin --profile web add github:ab1324569/dsh-local-desktop
 ---
 
 ## 1. 核心变化
+
+### v0.6.0（相对 v0.5.1）
+- **新增三种预览模式**（小窗工具栏和 设置 → 独立桌面 → 预览模式 均可切换，保存在 `~/.dsh/dsh-local-desktop/preview-settings.json`）：
+  - **标准**：沿用 PrintWindow 合成 PNG、约 2 fps 的低负载模式，兼容旧行为；
+  - **高帧率**：目标帧率可选 **24 / 30 / 60 / 120 / 255 Hz**，helper 改用快速 JPEG 编码 + 按目标帧率节拍连续抓帧，小窗改用长连接 **MJPEG 流**（`/dsh-local-desktop/stream.mjpg`）代替逐帧 fetch；小窗工具栏实时显示实测 fps 和分辨率；
+  - **外部帧源**：不抓取隐藏桌面，直接读取外部程序写入的本地图片（PNG / JPG / JPEG / WebP / GIF / BMP，默认 `~/.dsh/dsh-local-desktop/external/frame.png`，路径可在小窗工具栏或设置页填写），以 MJPEG 只读投影到小窗。适合把 Blender 后台 Cycles CPU 渲染、其他渲染器或外部工具按关键阶段输出的图片展示到预览窗，不需要任何桌面捕获。
+- **高帧率实现细节**：原生 helper 新增 `format:"jpeg"`、`jpegQuality`、`scale`、`fps`、`statsFile` 参数；按目标帧率自动选择输出分辨率（24→100%，30→85%，60→60%，120→50%，255→37.5%）；最大化且完全遮住屏幕的顶层窗口会跳过底层窗口的 PrintWindow；实时帧率统计写入 `preview-stats.json`。
+- **新增路由**：`POST /dsh-local-desktop/config`（校验并保存 `{mode,fps,externalPath}`，即时重启/切换预览通道）、`GET /dsh-local-desktop/stream.mjpg`、`GET /dsh-local-desktop/live.fast.jpg`、`GET /dsh-local-desktop/external-frame`；`/status?light=1` 返回当前 `config`、`fpsChoices`、`stats`。
+- **测试**：`test/client-smoke.mjs` 增加模式下拉框、24–255 五档帧率、实测 fps 展示、外部帧源只读路径输入等断言；宿主侧已通过配置校验、外部帧 MJPEG、高帧率 JPEG/MJPEG 与退出清理的隔离冒烟测试。
 
 ### v0.5.1（相对 v0.5.0）
 - **配色跟随系统**：小窗、胶囊按钮与设置页状态面板通过 `prefers-color-scheme` 自动选择纯色浅色/深色配色，并监听 `matchMedia('(prefers-color-scheme: dark)')` 的 `change` 事件实时切换（浅色：白底 `#ffffff` / 浅灰标题栏 `#f5f5f5` / 深色文字 `#1a1a1a`；深色：`#1b1b1b` / 黑底 `#000000` / 浅色文字 `#ececec`），继续保持无渐变、无光晕的简约纯色风格。
@@ -147,6 +156,12 @@ DSH 客户端 DesktopPreviewOverlay
 
 坐标换算：`normPoint()` 读取 `<img>` 的 `getBoundingClientRect()` 和真实分辨率（回退 1920×1080），按 `object-fit: contain` 计算实际画面矩形与黑边偏移，把鼠标位置映射为 0–1000 归一化坐标。预览第一帧 `ready` 之前不接收输入。宿主 `/input` 只允许小窗打开（`sticky=true`）时调用，成功后会刷新 `lastActivity` 与自动收起计时；关闭后立即返回 `preview is closed`。
 
+### 3.7 预览模式与外部帧源
+- **标准模式**（`standard`）：`preview` daemon 每 450 ms 用 PrintWindow 抓取并写 `live.png`，客户端每 450 ms fetch 一次；约 2 fps，CPU 占用低。
+- **高帧率模式**（`highfps`）：`preview` daemon 以目标帧率（24/30/60/120/255 Hz 对应间隔 42/33/17/8/4 ms）连续抓帧、保存为 `live.fast.jpg`，并每 500 ms 写 `preview-stats.json`（`frames/elapsedMs/fps/targetFps/lastFrameMs/width/height`）。客户端使用长连接 MJPEG `<img>` 流，不再经过 JS fetch/blob 往返。**实测帧率受 PrintWindow 抓帧耗时限制**：在 Edge 最大化窗口上约 14–19 fps（PrintWindow 单帧约 45–65 ms），所以 60/120/255 Hz 等档位是目标节拍而不是保证值，界面会显示实际 fps；对 GDI 窗口或更小窗口可能更高。255 Hz 不代表 GPU /浏览器能稳定 255 fps。
+- **外部帧源模式**（`external`）：宿主不启动抓帧 daemon，`/stream.mjpg` 以所选 fps 轮询读取 `externalPath` 指向的图片（检测 `mtimeMs:size` 变化后才推帧，静态图只推一次），并作为只读画面显示。外部程序应**先写临时文件再原子替换**目标文件；若文件缺失或不合法会保持上一帧/占位。小窗中的透明输入层在该模式下被禁用（`pointer-events:none`），不会向隐藏桌面发送点击/键盘。
+- 切换模式或 fps 会在当前小窗打开时重启对应通道；外部路径变化会关闭旧 MJPEG 流并在客户端重新连接。
+
 ### 3.6 Low Mandatory Label 兼容
 如果插件目录所在位置带 Low 完整性标签（例如某些受限工作区），直接运行其中的 `desktop-helper.exe` 会继承 Low IL，向普通应用 `PostMessage` / 写截图可能被拒。宿主每次调用前自动把 helper 复制到 `%USERPROFILE%\.dsh\dsh-local-desktop\bin\desktop-helper.exe`（Medium IL）再运行；源码目录里的 exe 只是母本。
 
@@ -199,6 +214,7 @@ DSH 客户端 DesktopPreviewOverlay
   - 输入法候选窗属于系统 UI，会显示在主桌面上，位置跟随透明 textarea；提交后的中文才会进入隐藏桌面。
   - 浏览器/系统级保留快捷键（如 `Alt+Tab`、`Win` 键）无法被网页可靠拦截，可能仍由主系统处理。
 - `PrintWindow` 抓不到某些硬件加速/DirectComposition 窗口的内容（会显示为黑色区域）；这类程序暂无法在预览中正确显示。
+- 高帧率模式只是加速抓帧/编码/传输链路，**无法突破 `PrintWindow` 对高负载 GPU 窗口约 45–65 ms 的单帧耗时上限**；界面中的“实测 fps”才是当前窗口真实帧率。要展示 Blender 等渲染内容，请用外部帧源模式投影其 CPU 渲染输出。
 - **DPI：只保证 DPI-aware 应用**的截图和坐标一致。DPI-unaware 的旧 WinForms/MFC 程序在 125%/150% 缩放下，窗口会被 DPI 虚拟化：`PrintWindow` 出来的内容缩在窗口左上角、右侧/底部出现黑块，按截图归一化坐标点击会偏移或点空。解决办法是在目标程序入口调用 `SetProcessDPIAware()` / `SetProcessDpiAwarenessContext()` 或加 DPI-aware manifest；这类程序暂无自动缩放补偿。
 - 隐藏桌面上的窗口依然会占用系统资源；`desk_close` 只发关闭请求，不强制结束进程。
 - 不是安全沙箱：程序以当前用户权限运行，共享文件系统与剪贴板。
@@ -241,6 +257,10 @@ node .\test\client-smoke.mjs
 - `shots\`：每次 `desk_screenshot` / `desk_batch` 的截图
 - `latest.png`：最近一次工具截图
 - `live.png`：实时预览帧（由 preview daemon 写入）
+- `live.fast.jpg`：高帧率模式的 JPEG 实时帧（由 preview daemon 原子替换写入）
+- `preview-stats.json`：高帧率模式的实测帧率/分辨率/单帧耗时统计
+- `preview-settings.json`：预览模式配置（`mode` / `fps` / `externalPath`）
+- `external\frame.png`：外部帧源的默认图片路径（外部程序可覆盖）
 - `held-keys.json`：按住的键 + 上次点击的焦点窗口
 - `register.log` / `audit.log`：注册与调用审计日志
 

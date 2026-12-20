@@ -71,6 +71,7 @@ function renderOverlay(initial) {
   refIdx = 0
   states.length = 0
   for (const v of initial) states.push(v)
+  if (states.length < 6) states[5] = { mode: 'standard', fps: 30, externalPath: '', stats: null, fpsChoices: [24, 30, 60, 120, 255] }
   return ex.__test.DesktopPreviewOverlay()
 }
 let tree = renderOverlay([true, true, null, false, true])
@@ -102,6 +103,53 @@ pillTree.props.onClick()
 await tick()
 if (!sent.some((x) => x.url === '/dsh-local-desktop/open' && x.method === 'POST') || states[0] !== true) {
   console.error('CLIENT_FAIL: reopen pill click failed', JSON.stringify({ sent, visible: states[0] })); process.exit(1)
+}
+// Mode toolbar: standard / highfps (24..255 Hz) / external frame source.
+const toolbar = tree.props.children[1]
+if (!toolbar || toolbar.props['data-dsh-local-desktop'] !== 'toolbar') {
+  console.error('CLIENT_FAIL: mode toolbar missing'); process.exit(1)
+}
+const modeSelect = toolbar.props.children.find((c) => c && c.props && c.props['data-role'] === 'mode')
+if (!modeSelect || !modeSelect.props.children.some((o) => o.props.value === 'highfps') || !modeSelect.props.children.some((o) => o.props.value === 'external')) {
+  console.error('CLIENT_FAIL: mode select options missing'); process.exit(1)
+}
+sent.length = 0
+modeSelect.props.onChange({ target: { value: 'highfps' } })
+await tick()
+if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.method === 'POST' && x.body && x.body.mode === 'highfps')) {
+  console.error('CLIENT_FAIL: mode change not posted', JSON.stringify(sent)); process.exit(1)
+}
+let fastTree = renderOverlay([true, true, null, false, true, { mode: 'highfps', fps: 60, externalPath: '', stats: { fps: 18.2, width: 1440, height: 810 }, fpsChoices: [24, 30, 60, 120, 255] }])
+let fastBar = fastTree.props.children[1]
+const fpsSelect = fastBar.props.children.find((c) => c && c.props && c.props['data-role'] === 'fps')
+if (!fpsSelect || JSON.stringify(fpsSelect.props.children.map((o) => o.props.value)) !== JSON.stringify(['24', '30', '60', '120', '255']) || fpsSelect.props.value !== '60') {
+  console.error('CLIENT_FAIL: fps choices wrong'); process.exit(1)
+}
+const statFast = fastBar.props.children.find((c) => c && c.props && c.props['data-role'] === 'stat')
+if (!statFast || statFast.props.children !== '实测 18.2 fps') {
+  console.error('CLIENT_FAIL: fast fps stat wrong'); process.exit(1)
+}
+sent.length = 0
+fpsSelect.props.onChange({ target: { value: '255' } })
+await tick()
+if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.body && x.body.fps === 255)) {
+  console.error('CLIENT_FAIL: fps change not posted', JSON.stringify(sent)); process.exit(1)
+}
+let extTree = renderOverlay([true, false, null, false, true, { mode: 'external', fps: 30, externalPath: 'G:\\deepseek\\frame.png', stats: null, fpsChoices: [24, 30, 60, 120, 255] }])
+let extBar = extTree.props.children[1]
+const extInput = extBar.props.children.find((c) => c && c.props && c.props['data-role'] === 'externalPath')
+if (!extInput || extInput.props.defaultValue !== 'G:\\deepseek\\frame.png') {
+  console.error('CLIENT_FAIL: external path input missing'); process.exit(1)
+}
+const extBody = extTree.props.children[2]
+if (extBody.props.children[1].props.style.pointerEvents !== 'none' || extBody.props.children[2].props.children !== '等待外部帧源…') {
+  console.error('CLIENT_FAIL: external mode should be read-only with placeholder'); process.exit(1)
+}
+sent.length = 0
+extInput.props.onBlur({ target: { value: 'G:\\deepseek\\render.png' } })
+await tick()
+if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.body && x.body.externalPath === 'G:\\deepseek\\render.png')) {
+  console.error('CLIENT_FAIL: external path change not posted', JSON.stringify(sent)); process.exit(1)
 }
 // Restore expanded dark card for drag + input tests.
 tree = renderOverlay([true, true, null, false, true])
@@ -153,7 +201,7 @@ refs[0].current = {
 }
 let inputFocused = false
 refs[3].current = { focus() { inputFocused = true }, value: '' }
-const body = tree.props.children[1]
+const body = tree.props.children[2]
 const textarea = body.props.children[1]
 if (!textarea || textarea.type !== 'textarea') { console.error('CLIENT_FAIL: interactive textarea overlay missing'); process.exit(1) }
 if (body.props.children[0].props.style.pointerEvents !== 'none') { console.error('CLIENT_FAIL: image should not block overlay'); process.exit(1) }
