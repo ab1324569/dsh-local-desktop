@@ -17,6 +17,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createCdpBridge } from './cdp.js'
 
 export const name = 'dsh-local-desktop'
 export const inject = ['tools', 'webServer', 'systemPrompt', 'attachments']
@@ -51,10 +52,10 @@ const VISUAL_CMDS = new Set([
 //   standard  - existing PrintWindow PNG loop (low load, ~2 fps)
 //   highfps   - target-rate fast JPEG capture (target FPS from FPS_CHOICES)
 //   external  - project frames written by another program to a local image file
-const PREVIEW_MODES = ['standard', 'highfps', 'external']
+const PREVIEW_MODES = ['standard', 'highfps', 'external', 'cdp']
 const FPS_CHOICES = [24, 30, 60, 120, 255]
 const HIGHFPS_SCALES = { 24: 0.375, 30: 0.375, 60: 0.375, 120: 0.375, 255: 0.375 }
-const DEFAULT_PREVIEW_SETTINGS = { mode: 'standard', fps: 30, externalPath: EXTERNAL_DEFAULT }
+const DEFAULT_PREVIEW_SETTINGS = { mode: 'standard', fps: 30, externalPath: EXTERNAL_DEFAULT, cdpPort: 9222, cdpBrowserPath: '' }
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'])
 
 function ensureDirs() {
@@ -129,6 +130,8 @@ function loadPreviewSettings() {
       if (PREVIEW_MODES.includes(j.mode)) out.mode = j.mode
       out.fps = clampFps(j.fps)
       if (typeof j.externalPath === 'string' && j.externalPath.trim()) out.externalPath = normalizeExternalPath(j.externalPath)
+      if (Number.isInteger(Number(j.cdpPort)) && Number(j.cdpPort) >= 1 && Number(j.cdpPort) <= 65535) out.cdpPort = Number(j.cdpPort)
+      if (typeof j.cdpBrowserPath === 'string') out.cdpBrowserPath = j.cdpBrowserPath
     }
   } catch { /* first run or corrupt file: defaults */ }
   return out
@@ -184,6 +187,7 @@ export function apply(ctx, config = {}) {
   let inputProc = null      // persistent interactive helper (--serve)
   let inputBuf = ''
   const inputPending = []
+  let lastCdpLaunchAt = 0
 
   function publicPreviewConfig() {
     return {
@@ -191,7 +195,66 @@ export function apply(ctx, config = {}) {
       fps: previewSettings.fps,
       externalPath: previewSettings.externalPath,
       defaultExternalPath: EXTERNAL_DEFAULT,
+      cdpPort: previewSettings.cdpPort,
+      cdpBrowserPath: previewSettings.cdpBrowserPath || '',
     }
+  }
+
+  function findCdpBrowserExe() {
+    const env = process.env
+    const configured = typeof previewSettings.cdpBrowserPath === 'string' ? previewSettings.cdpBrowserPath.trim() : ''
+    const cands = [
+      configured,
+      env['ProgramFiles(x86)'] && join(env['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      env.ProgramFiles && join(env.ProgramFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      env.ProgramFiles && join(env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      env['ProgramFiles(x86)'] && join(env['ProgramFiles(x86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    ].filter(Boolean)
+    for (const p of cands) { try { if (existsSync(p)) return p } catch { /* ignore */ } }
+    return null
+  }
+
+  function launchCdpBrowser(port) {
+    if (lastCdpLaunchAt && Date.now() - lastCdpLaunchAt < 15000) return { ok: true, reused: true }
+    const exe = findCdpBrowserExe()
+    if (!exe) return { ok: false, error: '未找到 Edge/Chrome，请安装或在配置里设置 cdpBrowserPath' }
+    lastCdpLaunchAt = Date.now()
+    const profileDir = join(DATA_DIR, port === 9222 ? 'cdp-profile' : `cdp-profile-${port}`)
+    try { mkdirSync(profileDir, { recursive: true }) } catch { /* ignore */ }
+    const args = `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1 --user-data-dir="${profileDir}" --no-first-run --no-default-browser-check --disable-sync --disable-features=msEdgeFirstRunExperience --start-maximized https://www.bing.com`
+    const r = rawCall({ cmd: 'launch', command: exe, args, workdir: '', waitMs: 500 }, 20000)
+    if (!r || !r.ok) return { ok: false, error: (r && r.error) || '浏览器启动失败' }
+    audit('cdp-launch', true, `${exe} pid=${r.pid || '?'}`)
+    return { ok: true, pid: r.pid }
+  }
+
+  const cdpBridge = createCdpBridge({
+    getPort: () => previewSettings.cdpPort,
+    isActive: () => !!sticky && previewSettings.mode === 'cdp' && !disposed,
+    launchBrowser: launchCdpBrowser,
+    log: (line) => audit('cdp-bridge', true, line || ''),
+  })
+
+  function currentPreviewStats() {
+    if (previewSettings.mode === 'cdp') {
+      const f = cdpBridge.getFrame()
+      if (f.buf) {
+        return { fps: f.fps, targetFps: previewSettings.fps, width: f.width, height: f.height, mode: 'cdp' }
+      }
+      return null
+    }
+    return readPreviewStats()
+  }
+
+  function activatePreviewBackend() {
+    if (previewSettings.mode === 'cdp') {
+      cdpBridge.ensure().catch(() => {})
+      return
+    }
+    ensurePreviewDaemon()
+    warmInputServer()
   }
 
   function rawCall(req, timeout = 45000) {
@@ -234,9 +297,9 @@ export function apply(ctx, config = {}) {
     // late /live.png poll from the client overlay after /leave or
     // desk_switch_desktop("main") must never resurrect the daemon.
     if (disposed || !sticky) return
-    // External frame source mode reads frames written by another program;
-    // it never launches the capture daemon.
-    if (previewSettings.mode === 'external') return
+    // External frame source and CDP bridge supply frames themselves; they
+    // never launch the PrintWindow capture daemon.
+    if (previewSettings.mode === 'external' || previewSettings.mode === 'cdp') return
     if (previewProc && previewProc.exitCode === null && !previewProc.killed) return
     const bin = helperBinary()
     if (!bin) return
@@ -267,10 +330,21 @@ export function apply(ctx, config = {}) {
     } catch { /* preview is best-effort; tools still work */ }
   }
 
-  function restartPreviewDaemonIfNeeded() {
+  function restartPreviewDaemonIfNeeded(prevSettings) {
     configEpoch++
     stopPreviewDaemon()
-    if (sticky) ensurePreviewDaemon()
+    if (previewSettings.mode === 'cdp') {
+      const prev = prevSettings || {}
+      if (prev.mode !== 'cdp' || prev.cdpPort !== previewSettings.cdpPort || prev.cdpBrowserPath !== previewSettings.cdpBrowserPath) {
+        cdpBridge.disconnect()
+        lastCdpLaunchAt = 0
+      }
+      if (sticky) cdpBridge.ensure().catch(() => {})
+    } else {
+      cdpBridge.disconnect()
+      lastCdpLaunchAt = 0
+      if (sticky) ensurePreviewDaemon()
+    }
   }
 
   // Persistent JSON-line helper for interactive preview input. Spawning
@@ -368,8 +442,7 @@ export function apply(ctx, config = {}) {
     if (disposed) return
     sticky = true
     lastActivity = Date.now()
-    ensurePreviewDaemon()
-    warmInputServer()
+    activatePreviewBackend()
     armWatchdog()
   }
 
@@ -395,6 +468,7 @@ export function apply(ctx, config = {}) {
     holdEntered = false
     leaveAfterMs = AUTO_LEAVE_MS
     stopPreviewDaemon()
+    cdpBridge.disconnect()
     const r = rawCall({ cmd: 'leave' }, 20000)
     return r
   }
@@ -409,8 +483,7 @@ export function apply(ctx, config = {}) {
         leaveAfterMs = Math.max(10000, Math.min(600000, Math.round(timeoutMs)))
       }
       lastActivity = Date.now()
-      ensurePreviewDaemon()
-      warmInputServer()
+      activatePreviewBackend()
       armWatchdog()
       return r
     }
@@ -426,6 +499,11 @@ export function apply(ctx, config = {}) {
   async function handlePreviewInput(msg) {
     if (!sticky) return { ok: false, error: 'preview is closed' }
     if (!msg || typeof msg !== 'object') return { ok: false, error: 'invalid input' }
+    if (previewSettings.mode === 'cdp') {
+      const r = await cdpBridge.handleInput(msg)
+      if (r && r.ok) lastActivity = Date.now()
+      return r
+    }
     const action = String(msg.action || '').trim().toLowerCase()
     const isNum = (v) => typeof v === 'number' && Number.isFinite(v)
     const coord = (v) => Math.max(0, Math.min(1000, Number(v)))
@@ -477,6 +555,7 @@ export function apply(ctx, config = {}) {
           holdEntered = false
           leaveAfterMs = AUTO_LEAVE_MS
           stopPreviewDaemon()
+          cdpBridge.disconnect()
           const r = rawCall({ cmd: 'leave' }, 20000)
           audit('auto-hide-preview', !!r.ok, r.ok ? 'inactivity timeout' : (r.error || ''))
         } catch (e) {
@@ -494,6 +573,7 @@ export function apply(ctx, config = {}) {
     watchdog = null
     stopPreviewDaemon()
     stopInputServer()
+    cdpBridge.disconnect()
     try { rawCall({ cmd: 'leave' }, 10000) } catch { /* ignore */ }
     sticky = false
     holdEntered = false
@@ -724,7 +804,7 @@ export function apply(ctx, config = {}) {
       {},
       () => {
         const r = call({ cmd: 'status' })
-        return { ...r, previewVisible: sticky, previewConfig: publicPreviewConfig(), previewStats: readPreviewStats(), message: messageFor('status', r) }
+        return { ...r, previewVisible: sticky, previewConfig: publicPreviewConfig(), previewStats: currentPreviewStats(), cdp: cdpBridge.statusInfo(), message: messageFor('status', r) }
       })
 
     reg('desk_switch_desktop',
@@ -1089,6 +1169,7 @@ export function apply(ctx, config = {}) {
         text: [
           '【本机后台虚拟桌面 desk_* 工具（豆包风格 · 小窗预览）】',
           '当需要 GUI 操作但不想打扰用户当前屏幕时，用 desk_* 工具：它们在同一个 Windows 的独立桌面对象（默认 DSHDesktop-Main）里后台运行，全程不调用 SwitchDesktop、不切屏、不抢用户鼠标键盘焦点。DSH 页面会显示一个可拖动、可缩放的小窗实时预览（PrintWindow 抓帧），用户能一边看 DSH 一边看虚拟桌面。',
+          '小窗预览还有 标准 / 高帧率 / 外部帧源 / CDP 浏览器 四种模式（小窗工具栏或设置页切换）：CDP 模式通过 Chrome DevTools Protocol 控制 Edge/Chrome 页面（约 60fps screencast + Input.dispatch* 输入，只覆盖网页内容、不含标签栏/地址栏）；外部帧源模式可只读投影外部渲染的 PNG/JPG。',
           '工具面：desk_status / desk_switch_desktop（desktop="virtual" 打开小窗预览，desktop="main" 收起）/ desk_enter / desk_leave / desk_launch / desk_launch_app（按开始菜单应用名启动）/ desk_list_apps / desk_list_windows / desk_screenshot / desk_click / desk_double_click / desk_triple_click / desk_right_click / desk_hover / desk_drag / desk_scroll / desk_type / desk_press / desk_hotkey / desk_key / desk_key_down / desk_key_up / desk_wait / desk_get_clipboard / desk_set_clipboard / desk_copy_selection / desk_batch / desk_close。',
           '工作循环（和豆包电脑操作一致）：先 desk_launch / desk_launch_app 启动程序 → desk_screenshot 或 desk_wait(window_title) 看屏 → 思考 → 优先用一个 desk_batch 按顺序完成“点击→输入→按键→等待”等连续动作（后台执行，末尾自动附结果截图）→ 看返回截图核对。坐标统一用相对截图的 0–1000 归一化值（左上 0,0，右下 1000,1000），不要用屏幕绝对像素。',
           '后台输入通过 PostMessage/WM_CHAR/WM_COPY 等窗口消息发送，不是全局 SendInput：Win32/WinForms/WPF/传统应用通常可用；部分 Chromium/Electron/自绘控件可能忽略后台消息（例如点击或按键无反应），此时先确认点中了输入框，或改用 desk_set_clipboard + desk_hotkey("ctrl+v")，仍不行就如实告知用户限制。desk_launch 遇到 Low 完整性目录里的 exe 时会自动暂存到普通目录再启动（单文件 exe）；只保证 DPI-aware 应用的截图与坐标一致，DPI-unaware 旧程序在非 100% 缩放下可能偏移。',
@@ -1125,8 +1206,7 @@ export function apply(ctx, config = {}) {
             sticky = true
             lastActivity = Date.now()
             leaveAfterMs = AUTO_LEAVE_MS
-            ensurePreviewDaemon()
-            warmInputServer()
+            activatePreviewBackend()
             armWatchdog()
             send(200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, previewVisible: true, config: publicPreviewConfig() }))
             return
@@ -1159,11 +1239,12 @@ export function apply(ctx, config = {}) {
               try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { finish({ ok: false, error: 'invalid json' }, 400); return }
               try {
                 if (!msg || typeof msg !== 'object') throw new Error('config must be an object')
+                const prevSettings = { ...previewSettings }
                 const next = { ...previewSettings }
                 let changed = false
                 if (Object.prototype.hasOwnProperty.call(msg, 'mode')) {
                   const m = String(msg.mode || '').trim().toLowerCase()
-                  if (!PREVIEW_MODES.includes(m)) throw new Error('mode 只能是 standard / highfps / external')
+                  if (!PREVIEW_MODES.includes(m)) throw new Error('mode 只能是 standard / highfps / external / cdp')
                   if (next.mode !== m) { next.mode = m; changed = true }
                 }
                 if (Object.prototype.hasOwnProperty.call(msg, 'fps')) {
@@ -1179,14 +1260,25 @@ export function apply(ctx, config = {}) {
                   if (next.externalPath !== p) { next.externalPath = p; changed = true }
                   try { mkdirSync(dirname(p), { recursive: true }) } catch { /* ignore */ }
                 }
+                if (Object.prototype.hasOwnProperty.call(msg, 'cdpPort')) {
+                  const cp = Number(msg.cdpPort)
+                  if (!Number.isInteger(cp) || cp < 1 || cp > 65535) throw new Error('cdpPort 必须是 1–65535 的整数')
+                  if (next.cdpPort !== cp) { next.cdpPort = cp; changed = true }
+                }
+                if (Object.prototype.hasOwnProperty.call(msg, 'cdpBrowserPath')) {
+                  const bp = typeof msg.cdpBrowserPath === 'string' ? msg.cdpBrowserPath.trim() : ''
+                  if (bp.length > 1000) throw new Error('cdpBrowserPath 太长')
+                  if (bp && !existsSync(bp)) throw new Error('cdpBrowserPath 指向的浏览器不存在')
+                  if ((next.cdpBrowserPath || '') !== bp) { next.cdpBrowserPath = bp; changed = true }
+                }
                 if (changed) {
                   previewSettings = next
                   savePreviewSettings(next)
-                  restartPreviewDaemonIfNeeded()
+                  restartPreviewDaemonIfNeeded(prevSettings)
                   lastActivity = Date.now()
-                  audit('preview-config', true, `mode=${next.mode} fps=${next.fps} external=${next.externalPath}`)
+                  audit('preview-config', true, `mode=${next.mode} fps=${next.fps} external=${next.externalPath} cdpPort=${next.cdpPort}`)
                 }
-                finish({ ok: true, config: publicPreviewConfig(), fpsChoices: FPS_CHOICES, stats: readPreviewStats() }, 200)
+                finish({ ok: true, config: publicPreviewConfig(), fpsChoices: FPS_CHOICES, stats: currentPreviewStats(), cdp: cdpBridge.statusInfo() }, 200)
               } catch (e) {
                 finish({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400)
               }
@@ -1247,7 +1339,7 @@ export function apply(ctx, config = {}) {
               send(200, 'application/json; charset=utf-8', JSON.stringify({
                 ok: true, sticky, previewVisible: sticky, mode: 'background',
                 autoLeaveMs: sticky ? leaveAfterMs : AUTO_LEAVE_MS, latest, live, liveMtime,
-                config: publicPreviewConfig(), fpsChoices: FPS_CHOICES, stats: readPreviewStats(),
+                config: publicPreviewConfig(), fpsChoices: FPS_CHOICES, stats: currentPreviewStats(), cdp: cdpBridge.statusInfo(),
               }))
               return
             }
@@ -1256,7 +1348,7 @@ export function apply(ctx, config = {}) {
               ok: !!r.ok, sticky, previewVisible: sticky, shared: false, sharedFallback: false,
               mode: 'background', autoLeaveMs: sticky ? leaveAfterMs : AUTO_LEAVE_MS,
               latest, live, liveMtime, config: publicPreviewConfig(), fpsChoices: FPS_CHOICES,
-              stats: readPreviewStats(), helper: r,
+              stats: currentPreviewStats(), cdp: cdpBridge.statusInfo(), helper: r,
             }))
             return
           }
@@ -1295,10 +1387,19 @@ export function apply(ctx, config = {}) {
             send(200, imageMimeForPath(previewSettings.externalPath, buf), buf)
             return
           }
+          if (path === '/dsh-local-desktop/cdp.jpg') {
+            if (!sticky) { send(404, 'text/plain; charset=utf-8', 'preview is closed'); return }
+            if (previewSettings.mode !== 'cdp') { send(409, 'text/plain; charset=utf-8', 'cdp mode is not active'); return }
+            const f = cdpBridge.getFrame()
+            if (!f.buf) { send(404, 'text/plain; charset=utf-8', 'no cdp frame yet'); return }
+            send(200, 'image/jpeg', f.buf)
+            return
+          }
           if (path === '/dsh-local-desktop/stream.mjpg') {
             if (!sticky) { send(404, 'text/plain; charset=utf-8', 'preview is closed'); return }
-            if (previewSettings.mode === 'standard') { send(409, 'text/plain; charset=utf-8', 'stream is only for highfps/external mode'); return }
-            ensurePreviewDaemon()
+            if (previewSettings.mode === 'standard') { send(409, 'text/plain; charset=utf-8', 'stream is only for highfps/external/cdp mode'); return }
+            if (previewSettings.mode === 'cdp') cdpBridge.ensure().catch(() => {})
+            else ensurePreviewDaemon()
             const fpsNow = clampFps(previewSettings.fps)
             const streamEpoch = configEpoch
             const interval = Math.max(1, Math.floor(1000 / fpsNow))
@@ -1314,6 +1415,7 @@ export function apply(ctx, config = {}) {
             let nextAt = Date.now()
             let lastSig = ''
             let streamMime = ''
+            let lastCdpSeq = 0
             const cleanup = () => {
               if (closed) return
               closed = true
@@ -1327,23 +1429,34 @@ export function apply(ctx, config = {}) {
             const pump = () => {
               if (closed) return
               if (!sticky || configEpoch !== streamEpoch || previewSettings.mode === 'standard') { cleanup(); return }
-              try {
-                const src = previewSettings.mode === 'highfps' ? LIVE_FAST : previewSettings.externalPath
-                const st = statSync(src)
-                if (st.isFile() && st.size > 0 && st.size <= 32 * 1024 * 1024) {
-                  const sig = `${st.mtimeMs}:${st.size}`
-                  if (sig !== lastSig) {
-                    lastSig = sig
-                    const buf = readFileSync(src)
-                    if (buf.length > 0) {
-                      if (!streamMime) streamMime = imageMimeForPath(src, buf)
-                      res.write(`--dshframe\r\nContent-Type: ${streamMime}\r\nContent-Length: ${buf.length}\r\n\r\n`)
-                      res.write(buf)
-                      res.write('\r\n')
+              if (previewSettings.mode === 'cdp') {
+                const f = cdpBridge.getFrame()
+                if (f.buf && f.seq !== lastCdpSeq) {
+                  lastCdpSeq = f.seq
+                  if (!streamMime) streamMime = 'image/jpeg'
+                  res.write(`--dshframe\r\nContent-Type: ${streamMime}\r\nContent-Length: ${f.buf.length}\r\n\r\n`)
+                  res.write(f.buf)
+                  res.write('\r\n')
+                }
+              } else {
+                try {
+                  const src = previewSettings.mode === 'highfps' ? LIVE_FAST : previewSettings.externalPath
+                  const st = statSync(src)
+                  if (st.isFile() && st.size > 0 && st.size <= 32 * 1024 * 1024) {
+                    const sig = `${st.mtimeMs}:${st.size}`
+                    if (sig !== lastSig) {
+                      lastSig = sig
+                      const buf = readFileSync(src)
+                      if (buf.length > 0) {
+                        if (!streamMime) streamMime = imageMimeForPath(src, buf)
+                        res.write(`--dshframe\r\nContent-Type: ${streamMime}\r\nContent-Length: ${buf.length}\r\n\r\n`)
+                        res.write(buf)
+                        res.write('\r\n')
+                      }
                     }
                   }
-                }
-              } catch { lastSig = '' }
+                } catch { lastSig = '' }
+              }
               const now = Date.now()
               nextAt += interval
               if (nextAt <= now) nextAt = now + interval

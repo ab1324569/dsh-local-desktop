@@ -1,7 +1,7 @@
 {
   "name": "dsh-local-desktop",
-  "version": "0.6.1",
-  "description": "本机后台虚拟桌面（Win32 desktop isolation）for DeepSeek Harness：在隐藏独立桌面里后台启动程序、PrintWindow 抓帧并在 DSH 页面内显示可拖动、可缩放、可直接用鼠标键盘操控的简约纯色小窗实时预览（跟随系统浅色/深色，不切屏、不全屏）；支持标准 / 高帧率（目标 24–255Hz，快速 JPEG + MJPEG 流）/ 外部帧源（读取外部程序渲染的图片投影到小窗）三种预览模式，后台点击/输入/按键/剪贴板，自动暂存 Low IL 目录的 exe，并可一次批量执行多动作后自动截图。",
+  "version": "0.7.0",
+  "description": "本机后台虚拟桌面（Win32 desktop isolation）for DeepSeek Harness：在隐藏独立桌面里后台启动程序、PrintWindow 抓帧并在 DSH 页面内显示可拖动、可缩放、可直接用鼠标键盘操控的简约纯色小窗实时预览（跟随系统浅色/深色，不切屏、不全屏）；支持标准 / 高帧率（目标 24–255Hz，快速 JPEG + MJPEG 流）/ 外部帧源（读取外部程序渲染的图片投影到小窗）/ CDP 浏览器（Chrome DevTools Protocol 60fps 流 + 真实页面输入注入）四种预览模式，后台点击/输入/按键/剪贴板，自动暂存 Low IL 目录的 exe，并可一次批量执行多动作后自动截图。",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ab1324569/dsh-local-desktop.git"
@@ -29,6 +29,7 @@
   },
   "files": [
     "index.js",
+    "cdp.js",
     "client.js",
     "panel.html",
     "icon.svg",

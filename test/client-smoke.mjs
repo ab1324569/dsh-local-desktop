@@ -71,7 +71,7 @@ function renderOverlay(initial) {
   refIdx = 0
   states.length = 0
   for (const v of initial) states.push(v)
-  if (states.length < 6) states[5] = { mode: 'standard', fps: 30, externalPath: '', stats: null, fpsChoices: [24, 30, 60, 120, 255] }
+  if (states.length < 6) states[5] = { mode: 'standard', fps: 30, externalPath: '', stats: null, fpsChoices: [24, 30, 60, 120, 255], cdpPort: 9222, cdp: null }
   return ex.__test.DesktopPreviewOverlay()
 }
 let tree = renderOverlay([true, true, null, false, true])
@@ -110,7 +110,7 @@ if (!toolbar || toolbar.props['data-dsh-local-desktop'] !== 'toolbar') {
   console.error('CLIENT_FAIL: mode toolbar missing'); process.exit(1)
 }
 const modeSelect = toolbar.props.children.find((c) => c && c.props && c.props['data-role'] === 'mode')
-if (!modeSelect || !modeSelect.props.children.some((o) => o.props.value === 'highfps') || !modeSelect.props.children.some((o) => o.props.value === 'external')) {
+if (!modeSelect || !modeSelect.props.children.some((o) => o.props.value === 'highfps') || !modeSelect.props.children.some((o) => o.props.value === 'external') || !modeSelect.props.children.some((o) => o.props.value === 'cdp')) {
   console.error('CLIENT_FAIL: mode select options missing'); process.exit(1)
 }
 sent.length = 0
@@ -118,6 +118,12 @@ modeSelect.props.onChange({ target: { value: 'highfps' } })
 await tick()
 if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.method === 'POST' && x.body && x.body.mode === 'highfps')) {
   console.error('CLIENT_FAIL: mode change not posted', JSON.stringify(sent)); process.exit(1)
+}
+sent.length = 0
+modeSelect.props.onChange({ target: { value: 'cdp' } })
+await tick()
+if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.body && x.body.mode === 'cdp' && x.body.fps >= 60)) {
+  console.error('CLIENT_FAIL: cdp mode should request >= 60Hz', JSON.stringify(sent)); process.exit(1)
 }
 let fastTree = renderOverlay([true, true, null, false, true, { mode: 'highfps', fps: 60, externalPath: '', stats: { fps: 18.2, width: 1440, height: 810 }, fpsChoices: [24, 30, 60, 120, 255] }])
 let fastBar = fastTree.props.children[1]
@@ -150,6 +156,26 @@ extInput.props.onBlur({ target: { value: 'G:\\deepseek\\render.png' } })
 await tick()
 if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.body && x.body.externalPath === 'G:\\deepseek\\render.png')) {
   console.error('CLIENT_FAIL: external path change not posted', JSON.stringify(sent)); process.exit(1)
+}
+let cdpTree = renderOverlay([true, false, null, false, true, { mode: 'cdp', fps: 60, externalPath: '', stats: { fps: 59.4, width: 1280, height: 613 }, fpsChoices: [24, 30, 60, 120, 255], cdpPort: 9222, cdp: { connected: true, status: 'connected' } }])
+let cdpBar = cdpTree.props.children[1]
+const cdpPortInput = cdpBar.props.children.find((c) => c && c.props && c.props['data-role'] === 'cdpPort')
+if (!cdpPortInput || cdpPortInput.props.defaultValue !== '9222') {
+  console.error('CLIENT_FAIL: cdp port input missing'); process.exit(1)
+}
+const cdpStat = cdpBar.props.children.find((c) => c && c.props && c.props['data-role'] === 'stat')
+if (!cdpStat || cdpStat.props.children !== '实测 59.4 fps') {
+  console.error('CLIENT_FAIL: cdp fps stat wrong'); process.exit(1)
+}
+const cdpBody = cdpTree.props.children[2]
+if (cdpBody.props.children[1].props.style.pointerEvents === 'none') {
+  console.error('CLIENT_FAIL: cdp mode should keep interactive overlay'); process.exit(1)
+}
+sent.length = 0
+cdpPortInput.props.onBlur({ target: { value: '9333' } })
+await tick()
+if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.body && x.body.cdpPort === 9333)) {
+  console.error('CLIENT_FAIL: cdp port change not posted', JSON.stringify(sent)); process.exit(1)
 }
 // Restore expanded dark card for drag + input tests.
 tree = renderOverlay([true, true, null, false, true])

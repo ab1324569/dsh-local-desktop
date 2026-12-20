@@ -223,7 +223,7 @@ window.__ModuleLoader__.load({
       const [dark, setDark] = React.useState(systemDark())
       const [cfg, setCfg] = React.useState({
         mode: 'standard', fps: 30, externalPath: '', stats: null,
-        fpsChoices: [24, 30, 60, 120, 255],
+        fpsChoices: [24, 30, 60, 120, 255], cdpPort: 9222, cdp: null,
       })
       const imgRef = React.useRef(null)
       const cardRef = React.useRef(null)
@@ -315,15 +315,17 @@ window.__ModuleLoader__.load({
             setVisible(!!(j.previewVisible || j.sticky))
             if (j.config && typeof j.config === 'object') {
               setCfg((prev) => {
-                const modes = ['standard', 'highfps', 'external']
+                const modes = ['standard', 'highfps', 'external', 'cdp']
                 const choices = Array.isArray(j.fpsChoices) && j.fpsChoices.length ? j.fpsChoices : prev.fpsChoices
                 const next = {
                   ...prev,
                   mode: modes.includes(j.config.mode) ? j.config.mode : prev.mode,
                   fps: Number(j.config.fps) || prev.fps,
                   externalPath: typeof j.config.externalPath === 'string' ? j.config.externalPath : prev.externalPath,
+                  cdpPort: Number(j.config.cdpPort) || prev.cdpPort,
                   fpsChoices: choices,
                   stats: j.stats && typeof j.stats === 'object' ? j.stats : null,
+                  cdp: j.cdp && typeof j.cdp === 'object' ? j.cdp : prev.cdp,
                 }
                 return next
               })
@@ -347,8 +349,10 @@ window.__ModuleLoader__.load({
               ...prev,
               mode: j.config.mode, fps: j.config.fps,
               externalPath: j.config.externalPath,
+              cdpPort: Number(j.config.cdpPort) || prev.cdpPort,
               fpsChoices: Array.isArray(j.fpsChoices) && j.fpsChoices.length ? j.fpsChoices : prev.fpsChoices,
               stats: j.stats && typeof j.stats === 'object' ? j.stats : prev.stats,
+              cdp: j.cdp && typeof j.cdp === 'object' ? j.cdp : prev.cdp,
             }))
           }).catch(() => { /* ignore */ })
         } catch { /* ignore */ }
@@ -630,11 +634,20 @@ window.__ModuleLoader__.load({
         : S.body
       const modeNow = cfg.mode || 'standard'
       const externalNow = modeNow === 'external'
+      const cdpNow = modeNow === 'cdp'
+      const cdpInfo = cfg.cdp && typeof cfg.cdp === 'object' ? cfg.cdp : null
       const headerHint = externalNow
         ? '外部帧源 · 只读展示'
-        : (modeNow === 'highfps' ? `高帧率 · 目标 ${cfg.fps || 30}Hz` : '拖标题移动 · 点击画面操控')
+        : (cdpNow ? 'CDP 桥接 · 点击页面操控' : (modeNow === 'highfps' ? `高帧率 · 目标 ${cfg.fps || 30}Hz` : '拖标题移动 · 点击画面操控'))
       const fpsOptions = Array.isArray(cfg.fpsChoices) && cfg.fpsChoices.length ? cfg.fpsChoices : [24, 30, 60, 120, 255]
       const statNow = cfg.stats && Number.isFinite(Number(cfg.stats.fps)) ? Number(cfg.stats.fps) : null
+      const cdpStat = cdpNow
+        ? (statNow != null && statNow >= 5 ? `实测 ${statNow} fps` : (cdpInfo && cdpInfo.status === 'error' ? 'CDP 连接失败' : (cdpInfo && cdpInfo.connected ? `CDP 已连接 · 上限 ${cfg.fps || 60} Hz` : 'CDP 连接中…')))
+        : null
+      let statNode = null
+      if (externalNow) statNode = h('span', { style: S.stat, 'data-role': 'stat' }, '只读')
+      else if (cdpNow) statNode = h('span', { style: S.stat, 'data-role': 'stat' }, cdpStat)
+      else if (modeNow === 'highfps') statNode = h('span', { style: S.stat, 'data-role': 'stat' }, statNow != null ? `实测 ${statNow} fps` : `目标 ${cfg.fps || 30} Hz`)
       return h('div', {
         ref: cardRef,
         style: cardStyleNow,
@@ -664,14 +677,19 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: S.toolbar, 'data-dsh-local-desktop': 'toolbar' },
           h('select', {
-            style: S.select, value: modeNow, title: '预览模式：标准 / 高帧率 / 外部帧源',
+            style: S.select, value: modeNow, title: '预览模式：标准 / 高帧率 / 外部帧源 / CDP 浏览器',
             'aria-label': '预览模式',
             'data-role': 'mode',
-            onChange: (e) => sendConfig({ mode: e && e.target ? e.target.value : 'standard' }),
+            onChange: (e) => {
+              const v = e && e.target ? e.target.value : 'standard'
+              if (v === 'cdp') sendConfig({ mode: 'cdp', fps: Math.max(60, Number(cfg.fps) || 60) })
+              else sendConfig({ mode: v })
+            },
           },
             h('option', { value: 'standard' }, '标准'),
             h('option', { value: 'highfps' }, '高帧率'),
             h('option', { value: 'external' }, '外部帧源'),
+            h('option', { value: 'cdp' }, 'CDP 浏览器'),
           ),
           modeNow === 'standard' ? null : h('select', {
             style: S.select, value: String(cfg.fps || 30), title: '目标/刷新帧率',
@@ -700,11 +718,31 @@ window.__ModuleLoader__.load({
               }
             },
           }) : null,
-          externalNow
-            ? h('span', { style: S.stat, 'data-role': 'stat' }, '只读')
-            : (modeNow === 'highfps'
-              ? h('span', { style: S.stat, 'data-role': 'stat' }, statNow != null ? `实测 ${statNow} fps` : `目标 ${cfg.fps || 30} Hz`)
-              : null),
+          cdpNow ? h('input', {
+            key: 'cdp:' + String(cfg.cdpPort || 9222),
+            type: 'text',
+            style: S.pathInput,
+            defaultValue: String(cfg.cdpPort || 9222),
+            placeholder: 'CDP 端口',
+            title: 'Edge/Chrome 远程调试端口（默认 9222；未检测到浏览器时自动启动隐藏桌面中的浏览器）',
+            'aria-label': 'CDP 端口',
+            'data-role': 'cdpPort',
+            onBlur: (e) => {
+              if (!e || !e.target) return
+              const n = Number(String(e.target.value || '').trim())
+              if (Number.isInteger(n) && n >= 1 && n <= 65535) sendConfig({ cdpPort: n })
+            },
+            onKeyDown: (e) => {
+              if (e && e.key === 'Enter') {
+                e.preventDefault()
+                const n = Number(String(e.target && e.target.value || '').trim())
+                if (Number.isInteger(n) && n >= 1 && n <= 65535) sendConfig({ cdpPort: n })
+              } else if (e && typeof e.stopPropagation === 'function') {
+                e.stopPropagation()
+              }
+            },
+          }) : null,
+          statNode,
         ),
         h('div', { style: bodyStyleNow },
           h('img', {
@@ -736,7 +774,7 @@ window.__ModuleLoader__.load({
             onFocus: () => setFocused(true),
             onBlur: () => setFocused(false),
           }),
-          ready ? null : h('div', { style: S.placeholder }, externalNow ? '等待外部帧源…' : '正在连接…'),
+          ready ? null : h('div', { style: S.placeholder }, externalNow ? '等待外部帧源…' : (cdpNow ? '正在连接 CDP 浏览器…' : '正在连接…')),
         ),
       )
     }
