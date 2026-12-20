@@ -53,7 +53,7 @@ const VISUAL_CMDS = new Set([
 //   external  - project frames written by another program to a local image file
 const PREVIEW_MODES = ['standard', 'highfps', 'external']
 const FPS_CHOICES = [24, 30, 60, 120, 255]
-const HIGHFPS_SCALES = { 24: 1.0, 30: 0.85, 60: 0.6, 120: 0.5, 255: 0.375 }
+const HIGHFPS_SCALES = { 24: 0.375, 30: 0.375, 60: 0.375, 120: 0.375, 255: 0.375 }
 const DEFAULT_PREVIEW_SETTINGS = { mode: 'standard', fps: 30, externalPath: EXTERNAL_DEFAULT }
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'])
 
@@ -181,6 +181,9 @@ export function apply(ctx, config = {}) {
   let previewEpoch = 0      // bumped on every explicit leave/stop; guards stale starts
   let previewSettings = loadPreviewSettings()
   let configEpoch = 0       // bumped whenever preview mode/fps/source changes
+  let inputProc = null      // persistent interactive helper (--serve)
+  let inputBuf = ''
+  const inputPending = []
 
   function publicPreviewConfig() {
     return {
@@ -247,7 +250,7 @@ export function apply(ctx, config = {}) {
         path: fast ? LIVE_FAST : LIVE_PNG,
         stopFile: PREVIEW_STOP, intervalMs, maxMs: 1200000,
         format: fast ? 'jpeg' : 'png',
-        jpegQuality: fast ? 82 : 85,
+        jpegQuality: fast ? 78 : 85,
         scale: fast ? (HIGHFPS_SCALES[fps] || 1.0) : 1.0,
         watermark: fast ? 0 : 1,
         fps: fast ? fps : Math.round(1000 / intervalMs),
@@ -270,11 +273,103 @@ export function apply(ctx, config = {}) {
     if (sticky) ensurePreviewDaemon()
   }
 
+  // Persistent JSON-line helper for interactive preview input. Spawning
+  // desktop-helper.exe per click/key costs 150-300ms; one long-lived process
+  // brings clicks down to tens of milliseconds and typing/drags stay ordered.
+  function stopInputServer() {
+    if (inputProc) {
+      try { inputProc.stdin.end() } catch { /* ignore */ }
+      try { inputProc.kill() } catch { /* ignore */ }
+      inputProc = null
+    }
+    inputBuf = ''
+    const pending = inputPending.splice(0, inputPending.length)
+    for (const p of pending) { try { p.reject(new Error('input helper stopped')) } catch { /* ignore */ } }
+  }
+
+  function ensureInputServer() {
+    if (inputProc && inputProc.exitCode === null && !inputProc.killed && inputProc.stdin && !inputProc.stdin.destroyed) return inputProc
+    const bin = helperBinary()
+    if (!bin) return null
+    stopInputServer()
+    let child
+    try {
+      child = spawn(bin, ['--serve'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    } catch { return null }
+    inputProc = child
+    inputBuf = ''
+    if (child.stdout && typeof child.stdout.setEncoding === 'function') child.stdout.setEncoding('utf8')
+    if (child.stdout && typeof child.stdout.on === 'function') {
+      child.stdout.on('data', (chunk) => {
+        inputBuf += String(chunk || '')
+        let idx
+        while ((idx = inputBuf.indexOf('\n')) >= 0) {
+          const line = inputBuf.slice(0, idx).trim()
+          inputBuf = inputBuf.slice(idx + 1)
+          if (!line) continue
+          let obj
+          try { obj = JSON.parse(line) } catch { obj = { ok: false, error: 'invalid helper output' } }
+          const p = inputPending.shift()
+          if (p) p.resolve(obj)
+        }
+      })
+    }
+    if (child.stdin && typeof child.stdin.on === 'function') child.stdin.on('error', () => { /* handled on exit */ })
+    child.on('error', (e) => {
+      if (inputProc === child) { inputProc = null; inputBuf = '' }
+      const pending = inputPending.splice(0, inputPending.length)
+      const err = e instanceof Error ? e : new Error(String((e && e.message) || e || 'input helper error'))
+      for (const p of pending) { try { p.reject(err) } catch { /* ignore */ } }
+    })
+    child.on('exit', () => {
+      if (inputProc === child) { inputProc = null; inputBuf = '' }
+      const pending = inputPending.splice(0, inputPending.length)
+      for (const p of pending) { try { p.reject(new Error('input helper exited')) } catch { /* ignore */ } }
+    })
+    return child
+  }
+
+  function inputCall(req) {
+    return new Promise((resolve, reject) => {
+      const child = ensureInputServer()
+      if (!child || !child.stdin || child.stdin.destroyed) { reject(new Error('input helper unavailable')); return }
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        // Keep the queue slot so a late helper response is consumed by the
+        // right request instead of resolving the next one.
+        finish(reject, new Error('input helper timeout'))
+      }, 4000)
+      if (typeof timer.unref === 'function') timer.unref()
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        fn(value)
+      }
+      const done = (v) => finish(resolve, v)
+      const fail = (e) => finish(reject, e)
+      inputPending.push({ resolve: done, reject: fail })
+      try {
+        child.stdin.write(JSON.stringify({ desktop: DESKTOP, stateFile: HELD_KEYS_FILE, fast: 1, ...req }) + '\n')
+      } catch (e) {
+        const i = inputPending.findIndex((p) => p.resolve === done)
+        if (i >= 0) inputPending.splice(i, 1)
+        finish(reject, e)
+      }
+    })
+  }
+
+  function warmInputServer() {
+    try { inputCall({ cmd: 'status' }).catch(() => { /* best-effort warmup */ }) } catch { /* ignore */ }
+  }
+
   function showPreview() {
     if (disposed) return
     sticky = true
     lastActivity = Date.now()
     ensurePreviewDaemon()
+    warmInputServer()
     armWatchdog()
   }
 
@@ -315,6 +410,7 @@ export function apply(ctx, config = {}) {
       }
       lastActivity = Date.now()
       ensurePreviewDaemon()
+      warmInputServer()
       armWatchdog()
       return r
     }
@@ -327,7 +423,7 @@ export function apply(ctx, config = {}) {
 
   // Forward a user interaction from the floating preview card to the hidden
   // desktop via the same background helper commands the desk_* tools use.
-  function handlePreviewInput(msg) {
+  async function handlePreviewInput(msg) {
     if (!sticky) return { ok: false, error: 'preview is closed' }
     if (!msg || typeof msg !== 'object') return { ok: false, error: 'invalid input' }
     const action = String(msg.action || '').trim().toLowerCase()
@@ -361,8 +457,13 @@ export function apply(ctx, config = {}) {
     } else {
       return { ok: false, error: `未知 input action: ${action}` }
     }
-    const r = call(req)
-    return r && r.ok ? { ok: true } : { ok: false, error: (r && r.error) || 'helper error' }
+    let r
+    try { r = await inputCall(req) } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) } }
+    if (r && r.ok) {
+      lastActivity = Date.now()
+      return { ok: true }
+    }
+    return { ok: false, error: (r && r.error) || 'helper error' }
   }
 
   function armWatchdog() {
@@ -392,6 +493,7 @@ export function apply(ctx, config = {}) {
     try { if (watchdog) clearInterval(watchdog) } catch { /* ignore */ }
     watchdog = null
     stopPreviewDaemon()
+    stopInputServer()
     try { rawCall({ cmd: 'leave' }, 10000) } catch { /* ignore */ }
     sticky = false
     holdEntered = false
@@ -1024,6 +1126,7 @@ export function apply(ctx, config = {}) {
             lastActivity = Date.now()
             leaveAfterMs = AUTO_LEAVE_MS
             ensurePreviewDaemon()
+            warmInputServer()
             armWatchdog()
             send(200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, previewVisible: true, config: publicPreviewConfig() }))
             return
@@ -1121,7 +1224,9 @@ export function apply(ctx, config = {}) {
                 raw = Buffer.concat(chunks).toString('utf8')
                 msg = JSON.parse(raw || '{}')
               } catch { finish({ ok: false, error: 'invalid json' }, 400); return }
-              try { finish(handlePreviewInput(msg), 200) } catch (e) { finish({ ok: false, error: e instanceof Error ? e.message : String(e) }, 500) }
+              Promise.resolve(handlePreviewInput(msg))
+                .then((out) => finish(out, 200))
+                .catch((e) => finish({ ok: false, error: e instanceof Error ? e.message : String(e) }, 500))
             })
             return
           }

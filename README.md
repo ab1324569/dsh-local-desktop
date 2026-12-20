@@ -1,4 +1,4 @@
-# dsh-local-desktop v0.6.0
+# dsh-local-desktop v0.6.1
 
 DeepSeek Harness（DSH）的本机“后台虚拟桌面”插件：在同一个 Windows 的**隐藏桌面对象** `WinSta0\DSHDesktop-Main` 里启动和操作 GUI 程序，**全程不调用 `SwitchDesktop`、不切屏、不全屏**；DSH 页面右下角会显示一个**可拖动、可缩放、可直接操控的小窗实时预览**（像画中画 PiP），用户的主屏幕、鼠标、键盘焦点都不受影响。
 
@@ -27,6 +27,12 @@ dsh plugin --profile web add github:ab1324569/dsh-local-desktop
 ---
 
 ## 1. 核心变化
+
+### v0.6.1（相对 v0.6.0）
+- **交互低延时**：原生 helper 新增 `--serve` 常驻 JSON-line 服务，小窗点击 / 键盘 / 快捷键 / 滚轮不再每次 `spawnSync` 起一个 .NET 进程；实测点击由约 250–300 ms 降到约 50–65 ms，`move` 约 15 ms。helper 新增 `fast:1` 模式，交互输入压缩内部 `Thread.Sleep` 间隔（工具调用仍用原稳定节拍）。
+- **预热**：小窗展开/`desk_enter`/`/open` 时提前启动并预热输入 helper，避免第一次点击慢；持久进程在插件卸载/重载时清理。
+- **拖拽/滚轮更跟手**：小窗拖拽回放时长缩短到 30–110 ms，滚轮合并窗口 100→35 ms。
+- **高帧率画质/帧率取舍**：高帧率各档统一输出 37.5%（720×405）并降低 JPEG 质量到 78；在 Edge 最大化窗口上实测约 16–20 fps，仍受 PrintWindow 单帧 45–65 ms 的硬上限约束；界面继续显示实测 fps。
 
 ### v0.6.0（相对 v0.5.1）
 - **新增三种预览模式**（小窗工具栏和 设置 → 独立桌面 → 预览模式 均可切换，保存在 `~/.dsh/dsh-local-desktop/preview-settings.json`）：
@@ -161,6 +167,7 @@ DSH 客户端 DesktopPreviewOverlay
 - **高帧率模式**（`highfps`）：`preview` daemon 以目标帧率（24/30/60/120/255 Hz 对应间隔 42/33/17/8/4 ms）连续抓帧、保存为 `live.fast.jpg`，并每 500 ms 写 `preview-stats.json`（`frames/elapsedMs/fps/targetFps/lastFrameMs/width/height`）。客户端使用长连接 MJPEG `<img>` 流，不再经过 JS fetch/blob 往返。**实测帧率受 PrintWindow 抓帧耗时限制**：在 Edge 最大化窗口上约 14–19 fps（PrintWindow 单帧约 45–65 ms），所以 60/120/255 Hz 等档位是目标节拍而不是保证值，界面会显示实际 fps；对 GDI 窗口或更小窗口可能更高。255 Hz 不代表 GPU /浏览器能稳定 255 fps。
 - **外部帧源模式**（`external`）：宿主不启动抓帧 daemon，`/stream.mjpg` 以所选 fps 轮询读取 `externalPath` 指向的图片（检测 `mtimeMs:size` 变化后才推帧，静态图只推一次），并作为只读画面显示。外部程序应**先写临时文件再原子替换**目标文件；若文件缺失或不合法会保持上一帧/占位。小窗中的透明输入层在该模式下被禁用（`pointer-events:none`），不会向隐藏桌面发送点击/键盘。
 - 切换模式或 fps 会在当前小窗打开时重启对应通道；外部路径变化会关闭旧 MJPEG 流并在客户端重新连接。
+- **交互延时**：小窗输入走常驻 `desktop-helper.exe --serve`（JSON-line over stdin/stdout），不是每次操作起新进程；`fast:1` 降低内部延时。小窗拖拽目前仍是松手后在隐藏桌面按 30–110 ms 回放（不是实时流式拖拽），滚轮按 35 ms 合并。
 
 ### 3.6 Low Mandatory Label 兼容
 如果插件目录所在位置带 Low 完整性标签（例如某些受限工作区），直接运行其中的 `desktop-helper.exe` 会继承 Low IL，向普通应用 `PostMessage` / 写截图可能被拒。宿主每次调用前自动把 helper 复制到 `%USERPROFILE%\.dsh\dsh-local-desktop\bin\desktop-helper.exe`（Medium IL）再运行；源码目录里的 exe 只是母本。

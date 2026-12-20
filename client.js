@@ -423,7 +423,7 @@ window.__ModuleLoader__.load({
             w.delta = 0
             w.pos = null
             if (delta && pp) sendInput({ action: 'scroll', x: pp.x, y: pp.y, delta })
-          }, 100)
+          }, 35)
         }
       }
       React.useEffect(() => {
@@ -541,7 +541,7 @@ window.__ModuleLoader__.load({
           if (to.x !== st.from.x || to.y !== st.from.y) {
             sendInput({
               action: 'drag', fromX: st.from.x, fromY: st.from.y, toX: to.x, toY: to.y,
-              durationMs: Math.min(900, Math.max(150, Math.round(dist * 2))),
+              durationMs: Math.min(110, Math.max(30, Math.round(dist * 0.3))),
             })
           }
         } else {

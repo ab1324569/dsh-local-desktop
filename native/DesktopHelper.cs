@@ -892,6 +892,8 @@ static class DesktopHelper
         return DeepTargetAt(top, sx, sy);
     }
 
+    static bool focusWarmed = false;
+
     static IntPtr GetFocusTarget(IntPtr hDesk)
     {
         // Note: on a non-input desktop, IsWindow() on child windows can report
@@ -902,7 +904,11 @@ static class DesktopHelper
         // window can fail with ERROR_INVALID_WINDOW_HANDLE (1400) until the
         // desktop has been enumerated once; enumerating here avoids losing
         // the first typed character after a click.
-        try { WindowList(hDesk, false); } catch { }
+        if (!focusWarmed)
+        {
+            try { WindowList(hDesk, false); } catch { }
+            focusWarmed = true;
+        }
         IntPtr saved = ReadStateHwnd("focusHwnd");
         if (saved != IntPtr.Zero) return saved;
         IntPtr topSaved = ReadStateHwnd("topHwnd");
@@ -932,14 +938,18 @@ static class DesktopHelper
         else { down = WM_LBUTTONDOWN; up = WM_LBUTTONUP; dbl = WM_LBUTTONDBLCLK; mk = MK_LBUTTON; }
         int mods = HeldMouseFlags();
         IntPtr lp = MakeLParam(cx, cy);
+        bool fast = I("fast", 0) != 0;
+        int pre = fast ? 2 : 25;
+        int hold = fast ? 3 : 25;
+        int multi = fast ? 12 : 55;
         PostMessageW(target, WM_MOUSEMOVE, (IntPtr)mods, lp);
-        Thread.Sleep(25);
+        if (pre > 0) Thread.Sleep(pre);
         for (int i = 0; i < count; i++)
         {
             PostMessageW(target, i == 0 ? down : dbl, (IntPtr)(mods | mk), lp);
-            Thread.Sleep(25);
+            if (hold > 0) Thread.Sleep(hold);
             PostMessageW(target, up, (IntPtr)mods, lp);
-            if (i + 1 < count) Thread.Sleep(55);
+            if (i + 1 < count) Thread.Sleep(multi);
         }
     }
 
@@ -980,7 +990,7 @@ static class DesktopHelper
         POINT cp = ToClientPoint(target, sx, sy);
         PostMouseButtonMessages(target, cp.X, cp.Y, button, count);
         SaveFocus(top, target);
-        Thread.Sleep(70);
+        Thread.Sleep(I("fast", 0) != 0 ? 8 : 70);
     }
 
     static void DoMove(IntPtr hDesk, Dictionary<string, object> d)
@@ -994,7 +1004,7 @@ static class DesktopHelper
         if (target == IntPtr.Zero) return;
         POINT cp = ToClientPoint(target, sx, sy);
         PostMessageW(target, WM_MOUSEMOVE, (IntPtr)HeldMouseFlags(), MakeLParam(cp.X, cp.Y));
-        Thread.Sleep(35);
+        Thread.Sleep(I("fast", 0) != 0 ? 3 : 35);
     }
 
     static void DoDrag(IntPtr hDesk, Dictionary<string, object> d)
@@ -1014,14 +1024,15 @@ static class DesktopHelper
         else if (button == "middle") { down = WM_MBUTTONDOWN; up = WM_MBUTTONUP; mk = MK_MBUTTON; }
         else { down = WM_LBUTTONDOWN; up = WM_LBUTTONUP; mk = MK_LBUTTON; }
         int mods = HeldMouseFlags();
+        bool fast = I("fast", 0) != 0;
         POINT cp0 = ToClientPoint(target, x0, y0);
         IntPtr lp0 = MakeLParam(cp0.X, cp0.Y);
         PostMessageW(target, WM_MOUSEMOVE, (IntPtr)mods, lp0);
-        Thread.Sleep(30);
+        Thread.Sleep(fast ? 3 : 30);
         PostMessageW(target, down, (IntPtr)(mods | mk), lp0);
         try
         {
-            int steps = 16;
+            int steps = fast ? 6 : 16;
             for (int i = 1; i <= steps; i++)
             {
                 double u = (double)i / steps;
@@ -1029,16 +1040,16 @@ static class DesktopHelper
                 int sy = (int)Math.Round(y0 + (y1 - y0) * u);
                 POINT cp = ToClientPoint(target, sx, sy);
                 PostMessageW(target, WM_MOUSEMOVE, (IntPtr)(mods | mk), MakeLParam(cp.X, cp.Y));
-                Thread.Sleep(Math.Max(8, duration / steps));
+                Thread.Sleep(Math.Max(fast ? 2 : 8, duration / steps));
             }
-            Thread.Sleep(60);
+            Thread.Sleep(fast ? 4 : 60);
         }
         finally
         {
             POINT cpe = ToClientPoint(target, x1, y1);
             PostMessageW(target, up, (IntPtr)mods, MakeLParam(cpe.X, cpe.Y));
             SaveFocus(top, target);
-            Thread.Sleep(50);
+            Thread.Sleep(fast ? 8 : 50);
         }
     }
 
@@ -1071,7 +1082,7 @@ static class DesktopHelper
         }
         IntPtr wp = new IntPtr(unchecked((delta * 120) << 16));
         PostMessageW(target, WM_MOUSEWHEEL, wp, MakeLParam(sx, sy));
-        Thread.Sleep(60);
+        Thread.Sleep(I("fast", 0) != 0 ? 8 : 60);
     }
 
     static void DoType(IntPtr hDesk, Dictionary<string, object> d)
@@ -1080,6 +1091,7 @@ static class DesktopHelper
         if (text.Length == 0) return;
         IntPtr target = GetFocusTarget(hDesk);
         if (target == IntPtr.Zero) throw new Exception("没有可输入的目标窗口（先启动应用或点击输入框）");
+        bool fast = I("fast", 0) != 0;
         foreach (char ch in text)
         {
             if (ch == '\r') continue;
@@ -1102,15 +1114,16 @@ static class DesktopHelper
                     PostMessageW(target, WM_CHAR, (IntPtr)send, (IntPtr)1);
                 }
             }
-            Thread.Sleep(8);
+            Thread.Sleep(fast ? 1 : 8);
         }
-        Thread.Sleep(60);
+        Thread.Sleep(fast ? 5 : 60);
     }
 
     static void DoKey(IntPtr hDesk, Dictionary<string, object> d)
     {
         string keys = S(d, "keys", "");
         if (keys.Trim().Length == 0) throw new Exception("keys 不能为空");
+        bool fast = I("fast", 0) != 0;
         string[] raw = SplitKeys(keys);
         if (raw.Length == 2)
         {
@@ -1122,12 +1135,12 @@ static class DesktopHelper
                 if (b == "c" || b == "v" || b == "x" || b == "z" || b == "a")
                 {
                     if (ft == IntPtr.Zero) throw new Exception("没有可操作的目标窗口");
-                    if (b == "c") { SendMessageTimed(ft, WM_COPY, IntPtr.Zero, IntPtr.Zero, 1200); Thread.Sleep(120); return; }
-                    if (b == "v") { SendMessageTimed(ft, WM_PASTE, IntPtr.Zero, IntPtr.Zero, 1200); Thread.Sleep(120); return; }
-                    if (b == "x") { SendMessageTimed(ft, WM_CUT, IntPtr.Zero, IntPtr.Zero, 1200); Thread.Sleep(120); return; }
-                    if (b == "z") { SendMessageTimed(ft, WM_UNDO, IntPtr.Zero, IntPtr.Zero, 1200); Thread.Sleep(120); return; }
+                    if (b == "c") { SendMessageTimed(ft, WM_COPY, IntPtr.Zero, IntPtr.Zero, 1200); Thread.Sleep(fast ? 12 : 120); return; }
+                    if (b == "v") { SendMessageTimed(ft, WM_PASTE, IntPtr.Zero, IntPtr.Zero, 1200); Thread.Sleep(fast ? 12 : 120); return; }
+                    if (b == "x") { SendMessageTimed(ft, WM_CUT, IntPtr.Zero, IntPtr.Zero, 1200); Thread.Sleep(fast ? 12 : 120); return; }
+                    if (b == "z") { SendMessageTimed(ft, WM_UNDO, IntPtr.Zero, IntPtr.Zero, 1200); Thread.Sleep(fast ? 12 : 120); return; }
                     string cls = ClassNameOf(ft).ToLowerInvariant();
-                    if (cls.Contains("edit")) { SendMessageTimed(ft, EM_SETSEL, IntPtr.Zero, new IntPtr(-1), 1200); Thread.Sleep(80); return; }
+                    if (cls.Contains("edit")) { SendMessageTimed(ft, EM_SETSEL, IntPtr.Zero, new IntPtr(-1), 1200); Thread.Sleep(fast ? 8 : 80); return; }
                 }
             }
             if ((a == "alt" || a == "menu") && b == "f4")
@@ -1136,7 +1149,7 @@ static class DesktopHelper
                 if (top == IntPtr.Zero || !IsWindow(top)) top = TopVisibleWindow(hDesk);
                 if (top == IntPtr.Zero) throw new Exception("没有可关闭的窗口");
                 PostMessageW(top, WM_SYSCOMMAND, (IntPtr)SC_CLOSE, IntPtr.Zero);
-                Thread.Sleep(160);
+                Thread.Sleep(fast ? 15 : 160);
                 return;
             }
         }
@@ -1153,12 +1166,12 @@ static class DesktopHelper
         foreach (ushort m in mods)
         {
             PostMessageW(focus, WM_KEYDOWN, (IntPtr)m, KeyLParam(m, false));
-            Thread.Sleep(12);
+            Thread.Sleep(fast ? 1 : 12);
         }
         foreach (ushort k in mains)
         {
             PostMessageW(focus, WM_KEYDOWN, (IntPtr)k, KeyLParam(k, false));
-            Thread.Sleep(20);
+            Thread.Sleep(fast ? 2 : 20);
             if (mains.Count == 1 && !hasCtrlAlt)
             {
                 string tok = raw[raw.Length - 1].Trim();
@@ -1174,16 +1187,16 @@ static class DesktopHelper
                     PostMessageW(focus, WM_CHAR, (IntPtr)ch, (IntPtr)1);
                 }
             }
-            Thread.Sleep(15);
+            Thread.Sleep(fast ? 1 : 15);
             PostMessageW(focus, WM_KEYUP, (IntPtr)k, KeyLParam(k, true));
-            Thread.Sleep(20);
+            Thread.Sleep(fast ? 2 : 20);
         }
         for (int i = mods.Count - 1; i >= 0; i--)
         {
             PostMessageW(focus, WM_KEYUP, (IntPtr)mods[i], KeyLParam(mods[i], true));
-            Thread.Sleep(10);
+            Thread.Sleep(fast ? 1 : 10);
         }
-        Thread.Sleep(50);
+        Thread.Sleep(fast ? 5 : 50);
     }
 
     static void DoCopySelection(IntPtr hDesk, out bool changed, out string text)
@@ -1207,12 +1220,12 @@ static class DesktopHelper
 
     static Dictionary<string, object> CaptureBackgroundTo(IntPtr hDesk, string outPath)
     {
-        return CaptureBackgroundToEx(hDesk, outPath, "png", 85, 1.0, true);
+        return CaptureBackgroundToEx(hDesk, outPath, "png", 85, 1.0, true, 2);
     }
 
     // format: "png" (lossless, default) or "jpeg" (fast path for high-FPS preview).
     // scale: output canvas scale, 0.2..1.0; screenshots stay 1.0.
-    static Dictionary<string, object> CaptureBackgroundToEx(IntPtr hDesk, string outPath, string format, int jpegQuality, double scale, bool watermark)
+    static Dictionary<string, object> CaptureBackgroundToEx(IntPtr hDesk, string outPath, string format, int jpegQuality, double scale, bool watermark, int firstFlag = 2)
     {
         string stage = "bounds";
         Rectangle b = new Rectangle(0, 0, 1, 1);
@@ -1286,10 +1299,10 @@ static class DesktopHelper
                                 using (Graphics wg = Graphics.FromImage(wb))
                                 {
                                     IntPtr hdc = wg.GetHdc();
-                                    try { ok = PrintWindow(hwnd, hdc, 2); }
+                                    try { ok = PrintWindow(hwnd, hdc, (uint)firstFlag); }
                                     finally { wg.ReleaseHdc(hdc); }
                                 }
-                                if (!ok)
+                                if (!ok && firstFlag != 0)
                                 {
                                     using (Graphics wg2 = Graphics.FromImage(wb))
                                     {
@@ -2013,6 +2026,7 @@ static class DesktopHelper
         int jpegQuality = Math.Max(20, Math.Min(100, I("jpegQuality", 82)));
         double scale = Math.Max(0.2, Math.Min(1.0, D("scale", 1.0)));
         bool watermark = I("watermark", format == "png" ? 1 : 0) != 0;
+        int captureFlag = Math.Max(0, Math.Min(2, I("captureFlag", 2)));
         string statsFile = S("statsFile", "");
         int maxMs = Math.Max(1000, Math.Min(3600000, I("maxMs", 1200000)));
         string tmp = outPath + ".tmp";
@@ -2038,7 +2052,7 @@ static class DesktopHelper
                 {
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                     Stopwatch frameSw = Stopwatch.StartNew();
-                    Dictionary<string, object> cap = CaptureBackgroundToEx(hDesk, tmp, format, jpegQuality, scale, watermark);
+                    Dictionary<string, object> cap = CaptureBackgroundToEx(hDesk, tmp, format, jpegQuality, scale, watermark, captureFlag);
                     frameSw.Stop();
                     lastFrameMs = frameSw.Elapsed.TotalMilliseconds;
                     try { lastW = Convert.ToInt32(cap["width"]); lastH = Convert.ToInt32(cap["height"]); } catch { }
@@ -2135,18 +2149,12 @@ static class DesktopHelper
         }
     }
 
-    static int Main(string[] args)
+    static Dictionary<string, object> ExecuteRequest(Dictionary<string, object> request)
     {
-        try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
-        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
-        try { SetProcessDPIAware(); } catch { }
-
+        req = request;
         Dictionary<string, object> result = new Dictionary<string, object>();
         try
         {
-            if (args.Length < 1) throw new Exception("缺少请求文件参数");
-            string json = File.ReadAllText(args[0], Encoding.UTF8);
-            req = serializer.Deserialize<Dictionary<string, object>>(json);
             if (req == null) throw new Exception("请求不是 JSON 对象");
             string cmd = S("cmd", "");
             object data = Dispatch(cmd);
@@ -2163,7 +2171,66 @@ static class DesktopHelper
             result["error"] = ex.Message;
             try { result["hr"] = Marshal.GetHRForException(ex); } catch { }
         }
-        Console.WriteLine(serializer.Serialize(result));
+        return result;
+    }
+
+    // Persistent interactive helper: one process serves JSON-line requests from
+    // stdin, so interactive preview input does not pay a .NET process start per
+    // click/key. Each line is one request JSON, each response is one JSON line.
+    static int ServeLoop()
+    {
+        try { Console.InputEncoding = new UTF8Encoding(false); } catch { }
+        while (true)
+        {
+            string line;
+            try { line = Console.In.ReadLine(); } catch { break; }
+            if (line == null) break;
+            if (line.Trim().Length == 0) continue;
+            Dictionary<string, object> result;
+            try
+            {
+                Dictionary<string, object> request = serializer.Deserialize<Dictionary<string, object>>(line);
+                if (request == null) throw new Exception("请求不是 JSON 对象");
+                result = ExecuteRequest(request);
+            }
+            catch (Exception ex)
+            {
+                result = new Dictionary<string, object>();
+                result["ok"] = false; result["error"] = ex.Message;
+            }
+            try
+            {
+                Console.WriteLine(serializer.Serialize(result));
+                Console.Out.Flush();
+            }
+            catch { break; }
+        }
+        return 0;
+    }
+
+    static int Main(string[] args)
+    {
+        try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+        try { SetProcessDPIAware(); } catch { }
+        if (args.Length >= 1 && args[0] == "--serve") return ServeLoop();
+
+        try
+        {
+            if (args.Length < 1) throw new Exception("缺少请求文件参数");
+            string json = File.ReadAllText(args[0], Encoding.UTF8);
+            Dictionary<string, object> request = serializer.Deserialize<Dictionary<string, object>>(json);
+            if (request == null) throw new Exception("请求不是 JSON 对象");
+            Console.WriteLine(serializer.Serialize(ExecuteRequest(request)));
+        }
+        catch (Exception ex)
+        {
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["ok"] = false;
+            result["error"] = ex.Message;
+            try { result["hr"] = Marshal.GetHRForException(ex); } catch { }
+            Console.WriteLine(serializer.Serialize(result));
+        }
         return 0;
     }
 }
