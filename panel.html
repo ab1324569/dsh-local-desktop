@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>独立桌面 · DSH</title>
+<style>
+  :root{color-scheme:light dark;--bg:#fff;--fg:#111;--muted:#666;--card:#fff;--border:#e6e6e6;--screen:#f6f6f6;--btn-bg:#fff;--btn-fg:#111;--primary-bg:#111;--primary-fg:#fff;--dot:#999;--dot-on:#111}
+  @media (prefers-color-scheme: dark){:root{--bg:#1b1b1b;--fg:#ececec;--muted:#9a9a9a;--card:#1b1b1b;--border:#333;--screen:#111;--btn-bg:#1b1b1b;--btn-fg:#ececec;--primary-bg:#ececec;--primary-fg:#1b1b1b;--dot:#777;--dot-on:#ececec}}
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.6 "Microsoft YaHei","Segoe UI",sans-serif}
+  body{padding:14px}
+  body.embed{padding:0}
+  header{display:flex;align-items:center;justify-content:space-between;margin:0 0 12px}
+  h1{font-size:15px;margin:0;font-weight:700;letter-spacing:.01em}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--dot);display:inline-block;margin-right:6px;vertical-align:1px}
+  .dot.on{background:var(--dot-on)}
+  .badge{border:1px solid var(--fg);border-radius:8px;padding:1px 8px;font-size:12px;color:var(--fg);background:var(--card)}
+  .badge.on{background:var(--fg);color:var(--bg)}
+  .card{border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px;background:var(--card)}
+  .muted{color:var(--muted)}
+  .meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+  .tag{border:1px solid var(--border);border-radius:4px;padding:0 6px;font-size:12px;color:var(--fg)}
+  .screen{border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--screen);min-height:140px;display:flex;align-items:center;justify-content:center;margin-top:8px}
+  .screen img{display:block;width:100%;height:auto}
+  .screen .empty{color:var(--muted);font-size:12px;padding:32px 12px;text-align:center}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  button{font:inherit;color:var(--btn-fg);background:var(--btn-bg);border:1px solid var(--btn-fg);border-radius:6px;padding:6px 12px;cursor:pointer}
+  button.primary{background:var(--primary-bg);color:var(--primary-fg);border-color:var(--primary-bg)}
+  button:disabled{opacity:.35;cursor:default}
+  .note{font-size:12px;color:var(--muted);margin-top:8px}
+  .ico{width:16px;height:16px;vertical-align:-3px;margin-right:4px;stroke:currentColor}
+  body.embed header{display:none}
+  pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12px/1.55 Consolas,"Microsoft YaHei",monospace}
+</style>
+</head>
+<body>
+<header>
+  <h1><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="1.7"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>独立桌面</h1>
+  <span class="muted" id="clock">—</span>
+</header>
+
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <div><span class="dot" id="dot"></span><strong id="state">读取中…</strong></div>
+    <span class="badge" id="badge">—</span>
+  </div>
+  <div class="meta" id="meta"></div>
+  <div class="note" id="hint">读取独立桌面状态…</div>
+</div>
+
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <strong>最近一张截图</strong>
+    <span class="muted" id="shotsize"></span>
+  </div>
+  <div class="screen" id="screen"><div class="empty">还没有截图。让模型调用一次 desk_screenshot。</div></div>
+  <div class="row" style="margin-top:10px">
+    <button id="refresh" type="button">刷新状态</button>
+    <button id="open" type="button" disabled>打开小窗</button>
+    <button id="leave" class="primary" type="button" disabled>收起预览</button>
+  </div>
+  <div class="note">模型在后台独立桌面操作，DSH 右下角会显示可拖动、可缩放、可直接用鼠标键盘操控的纯色小窗预览（不切屏、不全屏）；主屏幕始终可以正常使用。点“隐藏”收起后，可点右下角“打开虚拟桌面”胶囊或本页“打开小窗”重新显示。此页显示最近一次工具截图。</div>
+</div>
+
+<div class="card">
+  <strong>窗口</strong>
+  <pre id="wins" class="muted">—</pre>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+if (new URLSearchParams(location.search).get('embed') === '1') document.body.classList.add('embed');
+
+function esc(s){return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+async function refresh(){
+  try {
+    const r = await fetch('/dsh-local-desktop/status', {cache:'no-store'});
+    const j = await r.json();
+    const h = j.helper || {};
+    const active = !!j.sticky;
+    $('clock').textContent = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+    $('state').textContent = active ? '后台独立桌面使用中' : (h.exists ? '就绪（后台运行）' : '尚未创建');
+    $('dot').className = 'dot' + (active ? ' on' : '');
+    $('badge').textContent = active ? '小窗预览' : '后台就绪';
+    $('badge').className = 'badge' + (active ? ' on' : '');
+    const scr = h.screen ? `${h.screen.width}×${h.screen.height}` : '未知';
+    $('meta').innerHTML = [
+      `桌面 <span class="tag">${esc(h.desktop || 'DSHDesktop-Main')}</span>`,
+      `用户屏幕 <span class="tag">${esc(h.activeDesktop || '—')}</span>`,
+      `模式 <span class="tag">后台 · 不切屏</span>`,
+      `屏幕 <span class="tag">${esc(scr)}</span>`,
+      j.sticky ? `小窗无操作 ${Math.round((j.autoLeaveMs||120000)/1000)} 秒后收起` : '',
+    ].filter(Boolean).join(' ');
+    $('hint').textContent = active
+      ? 'DSH 右下角的小窗正在实时显示后台独立桌面，点击画面即可直接操控；你的主屏幕没有被切换。点“隐藏”收起后，可点右下角“打开虚拟桌面”胶囊或本页“打开小窗”重新显示；模型结束任务或超时后小窗会自动收起。'
+      : '后台独立桌面已就绪；点下方“打开小窗”或 DSH 右下角“打开虚拟桌面”胶囊即可展开预览，模型调用 desk_* 工具时也会自动展开，不会打断你当前的工作。';
+    $('open').disabled = active;
+    $('open').className = active ? '' : 'primary';
+    $('leave').disabled = !active;
+    $('leave').className = active ? 'primary' : '';
+    const wins = Array.isArray(h.windows) ? h.windows.filter(w => w.title) : [];
+    $('wins').textContent = wins.length ? wins.map(w => `[pid ${w.pid}] ${w.title}  ${w.width}×${w.height}`).join('\n') : '（独立桌面上没有带标题的可见窗口）';
+    if (j.latest) {
+      const img = new Image();
+      img.onload = () => { $('shotsize').textContent = img.naturalWidth + '×' + img.naturalHeight; };
+      img.onerror = () => {};
+      img.alt = '独立桌面最近截图';
+      img.src = '/dsh-local-desktop/latest.png?t=' + Date.now();
+      const box = $('screen'); box.innerHTML = ''; box.appendChild(img);
+    }
+  } catch (e) {
+    $('state').textContent = '状态读取失败';
+    $('hint').textContent = String(e && e.message || e);
+  }
+}
+$('refresh').addEventListener('click', refresh);
+$('open').addEventListener('click', async () => {
+  try { await fetch('/dsh-local-desktop/open', {method:'POST'}); } catch {}
+  setTimeout(refresh, 250);
+});
+$('leave').addEventListener('click', async () => {
+  try { await fetch('/dsh-local-desktop/leave', {method:'POST'}); } catch {}
+  setTimeout(refresh, 250);
+});
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

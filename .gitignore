@@ -1,0 +1,17 @@
+# dependencies & tooling
+node_modules/
+*.log
+
+# plugin runtime artifacts (normally written under ~/.dsh, never commit)
+shots/
+staged/
+req/
+auto-capture/
+.tmp/
+*.tmp
+
+# editor / OS noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

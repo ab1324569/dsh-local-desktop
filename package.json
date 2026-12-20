@@ -1,0 +1,68 @@
+{
+  "name": "dsh-local-desktop",
+  "version": "0.5.1",
+  "description": "本机后台虚拟桌面（Win32 desktop isolation）for DeepSeek Harness：在隐藏独立桌面里后台启动程序、PrintWindow 抓帧并在 DSH 页面内显示可拖动、可缩放、可直接用鼠标键盘操控的简约纯色小窗实时预览（跟随系统浅色/深色，不切屏、不全屏），隐藏后可点右下角“打开虚拟桌面”或设置页“打开小窗”恢复；支持后台点击/输入/按键/剪贴板，自动暂存 Low IL 目录的 exe，并可一次批量执行多动作后自动截图。",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ab1324569/dsh-local-desktop.git"
+  },
+  "homepage": "https://github.com/ab1324569/dsh-local-desktop#readme",
+  "bugs": {
+    "url": "https://github.com/ab1324569/dsh-local-desktop/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "windows",
+    "desktop-automation",
+    "printwindow",
+    "win32-desktop"
+  ],
+  "type": "module",
+  "main": "index.js",
+  "icon": "icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "panel.html",
+    "icon.svg",
+    "cordis.patch.yml",
+    "bin/desktop-helper.exe",
+    "native/DesktopHelper.cs",
+    "native/build.ps1",
+    "test/client-smoke.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "platform": "web"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "*"
+  },
+  "scripts": {
+    "build:helper": "powershell -NoProfile -ExecutionPolicy Bypass -File native/build.ps1",
+    "test:client": "node test/client-smoke.mjs"
+  },
+  "engines": {
+    "dsh": ">=0.3.0-rc.2",
+    "node": ">=22"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,4 @@
+# dsh-local-desktop bundle patch: host tools desk_* + dashboard route + client settings section
+- insert:
+    - id: dsh-local-desktop
+      name: dsh-local-desktop
