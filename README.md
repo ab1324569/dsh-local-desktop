@@ -16,6 +16,8 @@ DeepSeek Harness（DSH）的本机“后台虚拟桌面”插件：在同一个 
 dsh plugin --profile web add dsh-local-desktop
 ```
 
+> npm 对新包可能先显示 `0.0.0-stage` 占位版本，表示 0.5.1 正在 npm 的 staged publishing 审核中；若 `npm view dsh-local-desktop version` 仍是 `0.0.0-stage`，请先用下方的 GitHub 源码安装。
+
 也可以从 GitHub 源码安装：
 
 ```bash
