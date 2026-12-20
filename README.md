@@ -4,6 +4,20 @@ DeepSeek Harness（DSH）的本机“后台虚拟桌面”插件：在同一个 
 
 > 这是窗口隔离（独立 Win32 desktop object），不是虚拟机，也不是安全边界。独立桌面里的程序与主桌面共享文件系统、剪贴板和用户权限。
 
+## 收录声明
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
+## 安装
+
+从 GitHub 源码安装（DSH web profile）：
+
+```bash
+dsh plugin --profile web add github:ab1324569/dsh-local-desktop
+```
+
+桌面版（desktop profile）请参考文末「在真实 DSH 中安装」。npm 包发布后将在此补充 `dsh plugin --profile web add dsh-local-desktop` 的一键安装命令。
+
 ---
 
 ## 1. 核心变化
