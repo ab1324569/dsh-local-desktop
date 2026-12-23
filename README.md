@@ -1,4 +1,4 @@
-# dsh-local-desktop v0.8.0
+# dsh-local-desktop v0.8.1
 
 DeepSeek Harness（DSH）的本机“后台虚拟桌面”插件：在同一个 Windows 的**隐藏桌面对象** `WinSta0\DSHDesktop-Main` 里启动和操作 GUI 程序，**全程不调用 `SwitchDesktop`、不切屏、不全屏**；DSH 页面右下角会显示一个**可拖动、可缩放、可直接操控的小窗实时预览**（像画中画 PiP），用户的主屏幕、鼠标、键盘焦点都不受影响。
 
@@ -27,6 +27,9 @@ dsh plugin --profile web add github:ab1324569/dsh-local-desktop
 ---
 
 ## 1. 核心变化
+
+### v0.8.1（相对 v0.8.0）
+- **修复调整 CDP 分辨率/画质/端口后预览卡死**：宿主修改配置会递增 `configEpoch` 并主动关闭旧 MJPEG 流，但客户端推流 effect 之前没有监听 `cdpWidth/cdpHeight/cdpQuality/cdpPort`，导致旧 `<img>` 停留在已结束的流上、画面不再刷新。现在这些字段变化会让客户端立即重新连接 `/stream.mjpg`，配置生效后画面继续滚动。
 
 ### v0.8.0（相对 v0.7.1）
 - **CDP 分辨率 / 画质可调**：`cdpWidth`（320–2560）、`cdpHeight`（180–1600）、`cdpQuality`（20–100）写入 `preview-settings.json`，默认 `960×540 / q60`。小窗工具栏提供分辨率预设（640×360、854×480、960×540、1280×720、1600×900、1920×1080）和画质（40/60/75/90），设置页可填任意合法宽高/画质；修改后立即重连 CDP 并套用新参数（实际输出宽高受页面比例限制，按 `maxWidth×maxHeight` 适配）。

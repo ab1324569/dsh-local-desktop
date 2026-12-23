@@ -455,7 +455,7 @@ window.__ModuleLoader__.load({
           if (lastUrl) URL.revokeObjectURL(lastUrl)
           clearImg()
         }
-      }, [visible, cfg.mode, cfg.fps, cfg.externalPath])
+      }, [visible, cfg.mode, cfg.fps, cfg.externalPath, cfg.cdpPort, cfg.cdpWidth, cfg.cdpHeight, cfg.cdpQuality])
 
       // Wheel must be a non-passive native listener so preventDefault works and
       // the DSH page behind the preview does not scroll.
