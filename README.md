@@ -303,6 +303,17 @@ node .\test\client-smoke.mjs
 
 ---
 
-## 7. 许可
+## 7. 可选搭配：通用原生 Windows 程序（子会话）
+
+本插件本身继续保持标准 / 高帧率 / 外部帧源 / CDP 四种预览模式和原有 `desk_*` 工具不变；如果还需要**高帧率、可控、低延时地操作任意原生 Windows 程序**，推荐额外安装独立的 MIT 插件 [@manbaout-08/dsh-virtual-desktop](https://github.com/Jackson-118/dsh-virtual-desktop)（实测 v0.5.38）：
+
+- 使用 Windows 自带的 **Child Session（子会话）**，通过 `ConnectToChildSession` 在同一台电脑上另开一个真实桌面会话；**不需要新建 Windows 账号、不需要装系统、不需要额外激活**，用的还是当前已登录的同一 Windows 账号，同一套已装软件/用户配置/桌面图标。
+- 首次使用需要输入一次当前 Windows 账号的密码（不是 PIN）完成本机 RDP 子会话授权；Windows 11 专业版/企业版并开启远程桌面功能（本机 `TermService` 已运行）。
+- 提供 `vd_open` / `vd_status` / `vd_screen` / `vd_move` / `vd_click` / `vd_drag` / `vd_scroll` / `vd_type` / `vd_hotkey` / `vd_parallel` / `vd_configure` / `vd_close` / `vd_open_edge` 等工具，画面与键鼠都隔离在子会话里，主桌面可以继续使用。
+- 注意：Windows 同一时间只允许一个活动且连接的子会话；子会话仍是同一用户，部分启动项/机器级单例程序可能重复启动（截图/托盘类）；它不是安全沙箱。和本插件是互补关系，建议保持两个插件并存即可，互不替换。
+
+---
+
+## 8. 许可
 
 MIT License，见仓库中的 [LICENSE](./LICENSE)。
