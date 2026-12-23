@@ -55,7 +55,10 @@ const VISUAL_CMDS = new Set([
 const PREVIEW_MODES = ['standard', 'highfps', 'external', 'cdp']
 const FPS_CHOICES = [24, 30, 60, 120, 255]
 const HIGHFPS_SCALES = { 24: 0.375, 30: 0.375, 60: 0.375, 120: 0.375, 255: 0.375 }
-const DEFAULT_PREVIEW_SETTINGS = { mode: 'standard', fps: 30, externalPath: EXTERNAL_DEFAULT, cdpPort: 9222, cdpBrowserPath: '' }
+const DEFAULT_PREVIEW_SETTINGS = {
+  mode: 'standard', fps: 30, externalPath: EXTERNAL_DEFAULT, cdpPort: 9222, cdpBrowserPath: '',
+  cdpWidth: 960, cdpHeight: 540, cdpQuality: 60,
+}
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'])
 
 function ensureDirs() {
@@ -132,6 +135,9 @@ function loadPreviewSettings() {
       if (typeof j.externalPath === 'string' && j.externalPath.trim()) out.externalPath = normalizeExternalPath(j.externalPath)
       if (Number.isInteger(Number(j.cdpPort)) && Number(j.cdpPort) >= 1 && Number(j.cdpPort) <= 65535) out.cdpPort = Number(j.cdpPort)
       if (typeof j.cdpBrowserPath === 'string') out.cdpBrowserPath = j.cdpBrowserPath
+      if (Number.isInteger(Number(j.cdpWidth)) && Number(j.cdpWidth) >= 320 && Number(j.cdpWidth) <= 2560) out.cdpWidth = Number(j.cdpWidth)
+      if (Number.isInteger(Number(j.cdpHeight)) && Number(j.cdpHeight) >= 180 && Number(j.cdpHeight) <= 1600) out.cdpHeight = Number(j.cdpHeight)
+      if (Number.isInteger(Number(j.cdpQuality)) && Number(j.cdpQuality) >= 20 && Number(j.cdpQuality) <= 100) out.cdpQuality = Number(j.cdpQuality)
     }
   } catch { /* first run or corrupt file: defaults */ }
   return out
@@ -197,6 +203,9 @@ export function apply(ctx, config = {}) {
       defaultExternalPath: EXTERNAL_DEFAULT,
       cdpPort: previewSettings.cdpPort,
       cdpBrowserPath: previewSettings.cdpBrowserPath || '',
+      cdpWidth: previewSettings.cdpWidth,
+      cdpHeight: previewSettings.cdpHeight,
+      cdpQuality: previewSettings.cdpQuality,
     }
   }
 
@@ -232,6 +241,11 @@ export function apply(ctx, config = {}) {
 
   const cdpBridge = createCdpBridge({
     getPort: () => previewSettings.cdpPort,
+    getCaptureOptions: () => ({
+      width: previewSettings.cdpWidth,
+      height: previewSettings.cdpHeight,
+      quality: previewSettings.cdpQuality,
+    }),
     isActive: () => !!sticky && previewSettings.mode === 'cdp' && !disposed,
     launchBrowser: launchCdpBrowser,
     log: (line) => audit('cdp-bridge', true, line || ''),
@@ -335,7 +349,8 @@ export function apply(ctx, config = {}) {
     stopPreviewDaemon()
     if (previewSettings.mode === 'cdp') {
       const prev = prevSettings || {}
-      if (prev.mode !== 'cdp' || prev.cdpPort !== previewSettings.cdpPort || prev.cdpBrowserPath !== previewSettings.cdpBrowserPath) {
+      if (prev.mode !== 'cdp' || prev.cdpPort !== previewSettings.cdpPort || prev.cdpBrowserPath !== previewSettings.cdpBrowserPath
+        || prev.cdpWidth !== previewSettings.cdpWidth || prev.cdpHeight !== previewSettings.cdpHeight || prev.cdpQuality !== previewSettings.cdpQuality) {
         cdpBridge.disconnect()
         lastCdpLaunchAt = 0
       }
@@ -1271,12 +1286,27 @@ export function apply(ctx, config = {}) {
                   if (bp && !existsSync(bp)) throw new Error('cdpBrowserPath 指向的浏览器不存在')
                   if ((next.cdpBrowserPath || '') !== bp) { next.cdpBrowserPath = bp; changed = true }
                 }
+                if (Object.prototype.hasOwnProperty.call(msg, 'cdpWidth')) {
+                  const cw = Number(msg.cdpWidth)
+                  if (!Number.isInteger(cw) || cw < 320 || cw > 2560) throw new Error('cdpWidth 必须是 320–2560 的整数')
+                  if (next.cdpWidth !== cw) { next.cdpWidth = cw; changed = true }
+                }
+                if (Object.prototype.hasOwnProperty.call(msg, 'cdpHeight')) {
+                  const chh = Number(msg.cdpHeight)
+                  if (!Number.isInteger(chh) || chh < 180 || chh > 1600) throw new Error('cdpHeight 必须是 180–1600 的整数')
+                  if (next.cdpHeight !== chh) { next.cdpHeight = chh; changed = true }
+                }
+                if (Object.prototype.hasOwnProperty.call(msg, 'cdpQuality')) {
+                  const cq = Number(msg.cdpQuality)
+                  if (!Number.isInteger(cq) || cq < 20 || cq > 100) throw new Error('cdpQuality 必须是 20–100 的整数')
+                  if (next.cdpQuality !== cq) { next.cdpQuality = cq; changed = true }
+                }
                 if (changed) {
                   previewSettings = next
                   savePreviewSettings(next)
                   restartPreviewDaemonIfNeeded(prevSettings)
                   lastActivity = Date.now()
-                  audit('preview-config', true, `mode=${next.mode} fps=${next.fps} external=${next.externalPath} cdpPort=${next.cdpPort}`)
+                  audit('preview-config', true, `mode=${next.mode} fps=${next.fps} external=${next.externalPath} cdpPort=${next.cdpPort} cdp=${next.cdpWidth}x${next.cdpHeight}/q${next.cdpQuality}`)
                 }
                 finish({ ok: true, config: publicPreviewConfig(), fpsChoices: FPS_CHOICES, stats: currentPreviewStats(), cdp: cdpBridge.statusInfo() }, 200)
               } catch (e) {

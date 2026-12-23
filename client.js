@@ -224,7 +224,9 @@ window.__ModuleLoader__.load({
       const [cfg, setCfg] = React.useState({
         mode: 'standard', fps: 30, externalPath: '', stats: null,
         fpsChoices: [24, 30, 60, 120, 255], cdpPort: 9222, cdp: null,
+        cdpWidth: 960, cdpHeight: 540, cdpQuality: 60,
       })
+      const [pillPos, setPillPos] = React.useState(null)
       const imgRef = React.useRef(null)
       const cardRef = React.useRef(null)
       const dragRef = React.useRef(null)
@@ -234,6 +236,10 @@ window.__ModuleLoader__.load({
       const wheelRef = React.useRef({ timer: null, delta: 0, pos: null })
       const wheelHandlerRef = React.useRef(null)
       const ioRef = React.useRef({ queue: [], pumping: false })
+      const pillRef = React.useRef(null)
+      const pillDragRef = React.useRef(null)
+      const pillPosRef = React.useRef(null)
+      const pillSuppressClickRef = React.useRef(false)
       const hasPos = pos !== null
 
       // Keep a dragged card inside the viewport when the DSH window resizes.
@@ -270,6 +276,43 @@ window.__ModuleLoader__.load({
         }
         return undefined
       }, [])
+
+      // Remember the hidden pill's dragged position; null means the default
+      // bottom-right anchor. Double-clicking the pill resets it.
+      React.useEffect(() => {
+        try {
+          const raw = window.localStorage && window.localStorage.getItem('dsh-local-desktop-pill-pos-v1')
+          if (raw) {
+            const p = JSON.parse(raw)
+            if (p && Number.isFinite(p.left) && Number.isFinite(p.top)) {
+              const v = { left: Math.max(0, p.left), top: Math.max(0, p.top) }
+              pillPosRef.current = v
+              setPillPos(v)
+            }
+          }
+        } catch { /* ignore */ }
+      }, [])
+
+      const hasPillPos = pillPos !== null
+      React.useEffect(() => {
+        if (!hasPillPos) return undefined
+        const clampPill = () => {
+          const el = pillRef.current
+          const w = el && el.offsetWidth ? el.offsetWidth : 120
+          const h = el && el.offsetHeight ? el.offsetHeight : 30
+          setPillPos((p) => {
+            if (!p) return p
+            const v = {
+              left: Math.min(Math.max(0, p.left), Math.max(0, window.innerWidth - w)),
+              top: Math.min(Math.max(0, p.top), Math.max(0, window.innerHeight - h)),
+            }
+            pillPosRef.current = v
+            return v
+          })
+        }
+        window.addEventListener('resize', clampPill)
+        return () => window.removeEventListener('resize', clampPill)
+      }, [hasPillPos])
 
       const startDrag = (e) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -323,6 +366,9 @@ window.__ModuleLoader__.load({
                   fps: Number(j.config.fps) || prev.fps,
                   externalPath: typeof j.config.externalPath === 'string' ? j.config.externalPath : prev.externalPath,
                   cdpPort: Number(j.config.cdpPort) || prev.cdpPort,
+                  cdpWidth: Number(j.config.cdpWidth) || prev.cdpWidth,
+                  cdpHeight: Number(j.config.cdpHeight) || prev.cdpHeight,
+                  cdpQuality: Number(j.config.cdpQuality) || prev.cdpQuality,
                   fpsChoices: choices,
                   stats: j.stats && typeof j.stats === 'object' ? j.stats : null,
                   cdp: j.cdp && typeof j.cdp === 'object' ? j.cdp : prev.cdp,
@@ -350,6 +396,9 @@ window.__ModuleLoader__.load({
               mode: j.config.mode, fps: j.config.fps,
               externalPath: j.config.externalPath,
               cdpPort: Number(j.config.cdpPort) || prev.cdpPort,
+              cdpWidth: Number(j.config.cdpWidth) || prev.cdpWidth,
+              cdpHeight: Number(j.config.cdpHeight) || prev.cdpHeight,
+              cdpQuality: Number(j.config.cdpQuality) || prev.cdpQuality,
               fpsChoices: Array.isArray(j.fpsChoices) && j.fpsChoices.length ? j.fpsChoices : prev.fpsChoices,
               stats: j.stats && typeof j.stats === 'object' ? j.stats : prev.stats,
               cdp: j.cdp && typeof j.cdp === 'object' ? j.cdp : prev.cdp,
@@ -446,6 +495,59 @@ window.__ModuleLoader__.load({
       const hide = async () => {
         try { await fetch(API + '/leave', { method: 'POST' }) } catch { /* ignore */ }
         setVisible(false)
+      }
+
+      const savePillPos = (p) => {
+        try {
+          if (!window.localStorage) return
+          if (p) window.localStorage.setItem('dsh-local-desktop-pill-pos-v1', JSON.stringify(p))
+          else window.localStorage.removeItem('dsh-local-desktop-pill-pos-v1')
+        } catch { /* ignore */ }
+      }
+      const startPillDrag = (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return
+        const el = pillRef.current
+        const r = el && typeof el.getBoundingClientRect === 'function'
+          ? el.getBoundingClientRect()
+          : { left: 0, top: 0, width: 120, height: 30 }
+        pillDragRef.current = {
+          pointerId: e.pointerId, sx: e.clientX, sy: e.clientY,
+          dx: e.clientX - r.left, dy: e.clientY - r.top,
+          w: r.width || 120, h: r.height || 30, moved: false,
+        }
+        try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+      }
+      const movePillDrag = (e) => {
+        const d = pillDragRef.current
+        if (!d) return
+        if (e.pointerId != null && d.pointerId != null && e.pointerId !== d.pointerId) return
+        if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 4) d.moved = true
+        if (!d.moved) return
+        const maxLeft = Math.max(0, window.innerWidth - d.w)
+        const maxTop = Math.max(0, window.innerHeight - d.h)
+        const p = {
+          left: Math.round(Math.min(maxLeft, Math.max(0, e.clientX - d.dx))),
+          top: Math.round(Math.min(maxTop, Math.max(0, e.clientY - d.dy))),
+        }
+        pillPosRef.current = p
+        setPillPos(p)
+      }
+      const endPillDrag = (e) => {
+        const d = pillDragRef.current
+        if (!d) return
+        pillDragRef.current = null
+        try { e.currentTarget.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
+        if (d.moved) {
+          pillSuppressClickRef.current = true
+          savePillPos(pillPosRef.current)
+          try { setTimeout(() => { pillSuppressClickRef.current = false }, 0) } catch { pillSuppressClickRef.current = false }
+        }
+      }
+      const resetPillPos = () => {
+        pillDragRef.current = null
+        pillPosRef.current = null
+        setPillPos(null)
+        savePillPos(null)
       }
 
       // Serialize input requests in order and merge adjacent pending text so
@@ -616,11 +718,23 @@ window.__ModuleLoader__.load({
       const S = buildStyles(C, dark)
 
       if (!visible) {
+        const pillStyleNow = pillPos
+          ? { ...S.pill, right: 'auto', bottom: 'auto', left: `${pillPos.left}px`, top: `${pillPos.top}px` }
+          : S.pill
         return h('button', {
+          ref: pillRef,
           type: 'button',
-          title: '打开虚拟桌面小窗（后台运行，不切屏）',
-          onClick: open,
-          style: S.pill,
+          title: '打开虚拟桌面小窗（按住拖动位置，双击恢复右下角）',
+          onClick: () => {
+            if (pillSuppressClickRef.current) { pillSuppressClickRef.current = false; return }
+            open()
+          },
+          onDoubleClick: resetPillPos,
+          onPointerDown: startPillDrag,
+          onPointerMove: movePillDrag,
+          onPointerUp: endPillDrag,
+          onPointerCancel: endPillDrag,
+          style: pillStyleNow,
           'data-dsh-local-desktop': 'pill',
           'data-theme': dark ? 'dark' : 'light',
         }, h('span', { style: S.dot }), '打开虚拟桌面')
@@ -640,6 +754,15 @@ window.__ModuleLoader__.load({
         ? '外部帧源 · 只读展示'
         : (cdpNow ? 'CDP 桥接 · 点击页面操控' : (modeNow === 'highfps' ? `高帧率 · 目标 ${cfg.fps || 30}Hz` : '拖标题移动 · 点击画面操控'))
       const fpsOptions = Array.isArray(cfg.fpsChoices) && cfg.fpsChoices.length ? cfg.fpsChoices : [24, 30, 60, 120, 255]
+      const qualityOptions = [40, 60, 75, 90]
+      const cdpQualityNow = Number(cfg.cdpQuality) || 60
+      if (!qualityOptions.includes(cdpQualityNow)) qualityOptions.push(cdpQualityNow)
+      qualityOptions.sort((a, b) => a - b)
+      const resolutionPresets = [[640, 360], [854, 480], [960, 540], [1280, 720], [1600, 900], [1920, 1080]]
+      const cdpWidthNow = Number(cfg.cdpWidth) || 960
+      const cdpHeightNow = Number(cfg.cdpHeight) || 540
+      const resolutionNow = `${cdpWidthNow}x${cdpHeightNow}`
+      if (!resolutionPresets.some(([w, h]) => `${w}x${h}` === resolutionNow)) resolutionPresets.unshift([cdpWidthNow, cdpHeightNow])
       const statNow = cfg.stats && Number.isFinite(Number(cfg.stats.fps)) ? Number(cfg.stats.fps) : null
       const cdpStat = cdpNow
         ? (statNow != null && statNow >= 5 ? `实测 ${statNow} fps` : (cdpInfo && cdpInfo.status === 'error' ? 'CDP 连接失败' : (cdpInfo && cdpInfo.connected ? `CDP 已连接 · 上限 ${cfg.fps || 60} Hz` : 'CDP 连接中…')))
@@ -718,6 +841,26 @@ window.__ModuleLoader__.load({
               }
             },
           }) : null,
+          cdpNow ? h('select', {
+            style: S.select, value: resolutionNow,
+            title: 'CDP 画面最大分辨率（浏览器按页面比例适配，实际见设置页）',
+            'aria-label': 'CDP 分辨率',
+            'data-role': 'resolution',
+            onChange: (e) => {
+              const raw = String(e && e.target ? e.target.value : resolutionNow)
+              const parts = raw.split('x').map(Number)
+              if (parts.length === 2 && Number.isInteger(parts[0]) && Number.isInteger(parts[1]) && parts[0] >= 320 && parts[1] >= 180) {
+                sendConfig({ cdpWidth: parts[0], cdpHeight: parts[1] })
+              }
+            },
+          }, resolutionPresets.map(([w, hh]) => h('option', { key: `${w}x${hh}`, value: `${w}x${hh}` }, `${w}×${hh}`))) : null,
+          cdpNow ? h('select', {
+            style: S.select, value: String(cdpQualityNow),
+            title: 'CDP JPEG 质量（40 更快 / 90 更清晰）',
+            'aria-label': 'CDP JPEG 质量',
+            'data-role': 'quality',
+            onChange: (e) => sendConfig({ cdpQuality: Number(e && e.target ? e.target.value : 60) }),
+          }, qualityOptions.map((q) => h('option', { key: String(q), value: String(q) }, `画质 ${q}`))) : null,
           cdpNow ? h('input', {
             key: 'cdp:' + String(cfg.cdpPort || 9222),
             type: 'text',

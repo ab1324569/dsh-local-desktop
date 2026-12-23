@@ -1,4 +1,4 @@
-# dsh-local-desktop v0.7.1
+# dsh-local-desktop v0.8.0
 
 DeepSeek Harness（DSH）的本机“后台虚拟桌面”插件：在同一个 Windows 的**隐藏桌面对象** `WinSta0\DSHDesktop-Main` 里启动和操作 GUI 程序，**全程不调用 `SwitchDesktop`、不切屏、不全屏**；DSH 页面右下角会显示一个**可拖动、可缩放、可直接操控的小窗实时预览**（像画中画 PiP），用户的主屏幕、鼠标、键盘焦点都不受影响。
 
@@ -27,6 +27,11 @@ dsh plugin --profile web add github:ab1324569/dsh-local-desktop
 ---
 
 ## 1. 核心变化
+
+### v0.8.0（相对 v0.7.1）
+- **CDP 分辨率 / 画质可调**：`cdpWidth`（320–2560）、`cdpHeight`（180–1600）、`cdpQuality`（20–100）写入 `preview-settings.json`，默认 `960×540 / q60`。小窗工具栏提供分辨率预设（640×360、854×480、960×540、1280×720、1600×900、1920×1080）和画质（40/60/75/90），设置页可填任意合法宽高/画质；修改后立即重连 CDP 并套用新参数（实际输出宽高受页面比例限制，按 `maxWidth×maxHeight` 适配）。
+- **隐藏后胶囊位置可调**：右下角“打开虚拟桌面”胶囊可按住拖动到屏幕任意位置（自动夹在视口内），位置保存在浏览器 `localStorage`（`dsh-local-desktop-pill-pos-v1`），刷新/重启后保留；双击胶囊恢复右下角默认位置。
+- 测试：`test/client-smoke.mjs` 增加分辨率/画质选择与 POST、胶囊拖动及双击复位的断言；宿主配置校验/持久化已通过隔离冒烟测试。
 
 ### v0.7.1（相对 v0.7.0）
 - **CDP 降载提速**：screencast 从 1280×720/q80 改为 **960×540/q60**（小窗本身仅约 420×280），实测 B 站视频页从约 12 fps 提升到 **约 48–60 fps**，单帧从约 114 KB 降到约 52–58 KB，明显降低宿主 Node 转发与浏览器 MJPEG 解码压力。
@@ -185,6 +190,8 @@ DSH 客户端 DesktopPreviewOverlay
 - 切换模式或 fps 会在当前小窗打开时重启对应通道；外部路径变化会关闭旧 MJPEG 流并在客户端重新连接。
 - **交互延时**：小窗输入走常驻 `desktop-helper.exe --serve`（JSON-line over stdin/stdout），不是每次操作起新进程；`fast:1` 降低内部延时。小窗拖拽目前仍是松手后在隐藏桌面按 30–110 ms 回放（不是实时流式拖拽），滚轮按 35 ms 合并。
 - **CDP 模式**：`GET /dsh-local-desktop/stream.mjpg` 以配置的 Hz 档位从内存取最新帧推流（基于 960×540/q60 的 screencast，B 站视频页实测约 48–60 fps，静态页不重复刷；写缓冲超过 512 KB 时丢弃旧帧只保留最新）；`/input` 转到 CDP 输入注入；`mode:"cdp"` 在切换/打开/收起时自动连接或断开 CDP（浏览器进程保留，下次秒连）；自动跟随 `/json/list` 中最新的 page target。浏览器页面坐标按 `document.documentElement.clientWidth/Height` 归一化，忽略浏览器自带的标签栏/地址栏。
+- **CDP 分辨率 / 画质**：`cdpWidth × cdpHeight`（默认 960×540）作为 `Page.startScreencast` 的 `maxWidth/maxHeight`，`cdpQuality`（默认 60）作为 JPEG 质量；改这三项会在小窗打开时断开并重连以应用新参数。工具栏和设置页均可调整。
+- **隐藏栏（胶囊）位置**：未展开时的小胶囊可拖动；拖动后会阻止这次点击误触“打开”；双击复位右下角；位置本地持久化（纯前端，不占用宿主配置）。
 
 ### 3.6 Low Mandatory Label 兼容
 如果插件目录所在位置带 Low 完整性标签（例如某些受限工作区），直接运行其中的 `desktop-helper.exe` 会继承 Low IL，向普通应用 `PostMessage` / 写截图可能被拒。宿主每次调用前自动把 helper 复制到 `%USERPROFILE%\.dsh\dsh-local-desktop\bin\desktop-helper.exe`（Medium IL）再运行；源码目录里的 exe 只是母本。
@@ -240,7 +247,7 @@ DSH 客户端 DesktopPreviewOverlay
 - `PrintWindow` 抓不到某些硬件加速/DirectComposition 窗口的内容（会显示为黑色区域）；这类程序暂无法在预览中正确显示。
 - 高帧率模式只是加速抓帧/编码/传输链路，**无法突破 `PrintWindow` 对高负载 GPU 窗口约 45–65 ms 的单帧耗时上限**；界面中的“实测 fps”才是当前窗口真实帧率。要展示 Blender 等渲染内容，请用外部帧源模式投影其 CPU 渲染输出。
 - **CDP 只适用于 Chromium/Edge 的网页内容**：不含浏览器标签栏、地址栏、原生下载/权限弹窗、原生右键菜单；Edge/Chrome 需支持远程调试端口。自动启动时浏览器在隐藏桌面运行，需要本机有 Edge 或 Chrome；无法操作非浏览器程序。当前一次只连接一个 page target，点击 `target=_blank` 新开的标签页不会自动接管。
-- CDP 默认 `maxWidth=960, maxHeight=540, quality=60`；如果页面本身不重绘（静态网页）screencast 帧率会显示较低，这是正常按需出帧，不是卡住。
+- CDP 默认 `maxWidth=960, maxHeight=540, quality=60`（v0.8.0 起可在工具栏预设或设置页自定义）；如果页面本身不重绘（静态网页）screencast 帧率会显示较低，这是正常按需出帧，不是卡住。
 - **DPI：只保证 DPI-aware 应用**的截图和坐标一致。DPI-unaware 的旧 WinForms/MFC 程序在 125%/150% 缩放下，窗口会被 DPI 虚拟化：`PrintWindow` 出来的内容缩在窗口左上角、右侧/底部出现黑块，按截图归一化坐标点击会偏移或点空。解决办法是在目标程序入口调用 `SetProcessDPIAware()` / `SetProcessDpiAwarenessContext()` 或加 DPI-aware manifest；这类程序暂无自动缩放补偿。
 - 隐藏桌面上的窗口依然会占用系统资源；`desk_close` 只发关闭请求，不强制结束进程。
 - 不是安全沙箱：程序以当前用户权限运行，共享文件系统与剪贴板。

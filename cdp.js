@@ -55,6 +55,7 @@ const SPECIAL_KEYS = {
 
 export function createCdpBridge(options = {}) {
   const getPort = typeof options.getPort === 'function' ? options.getPort : () => 9222
+  const getCaptureOptions = typeof options.getCaptureOptions === 'function' ? options.getCaptureOptions : () => ({})
   const launchBrowser = typeof options.launchBrowser === 'function' ? options.launchBrowser : async () => ({ ok: false, error: 'launchBrowser not configured' })
   const isActive = typeof options.isActive === 'function' ? options.isActive : () => true
   const log = typeof options.log === 'function' ? options.log : () => {}
@@ -209,7 +210,11 @@ export function createCdpBridge(options = {}) {
     connected = true
     await refreshViewport().catch(() => {})
     currentWsUrl = wsUrl
-    await send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 960, maxHeight: 540, everyNthFrame: 1 })
+    const cap = getCaptureOptions() || {}
+    const capWidth = Math.max(320, Math.min(2560, Math.round(Number(cap.width) || 960)))
+    const capHeight = Math.max(180, Math.min(1600, Math.round(Number(cap.height) || 540)))
+    const capQuality = Math.max(20, Math.min(100, Math.round(Number(cap.quality) || 60)))
+    await send('Page.startScreencast', { format: 'jpeg', quality: capQuality, maxWidth: capWidth, maxHeight: capHeight, everyNthFrame: 1 })
     log(`cdp connected port=${port} url=${targetUrl}`)
     startFollowActiveTarget()
   }

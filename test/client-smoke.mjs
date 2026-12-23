@@ -72,6 +72,7 @@ function renderOverlay(initial) {
   states.length = 0
   for (const v of initial) states.push(v)
   if (states.length < 6) states[5] = { mode: 'standard', fps: 30, externalPath: '', stats: null, fpsChoices: [24, 30, 60, 120, 255], cdpPort: 9222, cdp: null }
+  if (states.length < 7) states[6] = null
   return ex.__test.DesktopPreviewOverlay()
 }
 let tree = renderOverlay([true, true, null, false, true])
@@ -104,6 +105,29 @@ await tick()
 if (!sent.some((x) => x.url === '/dsh-local-desktop/open' && x.method === 'POST') || states[0] !== true) {
   console.error('CLIENT_FAIL: reopen pill click failed', JSON.stringify({ sent, visible: states[0] })); process.exit(1)
 }
+// Hidden pill can be dragged to a custom position; double-click resets it.
+pillTree = renderOverlay([false, false, null, false, true])
+refs[9].current = { getBoundingClientRect: () => ({ left: 1250, top: 845, width: 120, height: 30 }) }
+let pillCapture = false
+let pillRelease = false
+const pillEvt = (x, y) => ({
+  pointerType: 'mouse', button: 0, pointerId: 5, clientX: x, clientY: y,
+  currentTarget: { setPointerCapture() { pillCapture = true }, releasePointerCapture() { pillRelease = true } },
+})
+pillTree.props.onPointerDown(pillEvt(1300, 850))
+pillTree.props.onPointerMove(pillEvt(250, 105))
+if (!pillCapture || !states[6] || states[6].left !== 200 || states[6].top !== 100) {
+  console.error('CLIENT_FAIL: pill drag position wrong', JSON.stringify({ capture: pillCapture, pos: states[6] })); process.exit(1)
+}
+pillTree.props.onPointerUp(pillEvt(250, 105))
+if (!pillRelease) { console.error('CLIENT_FAIL: pill drag did not release pointer'); process.exit(1) }
+const movedPillPos = states[6]
+pillTree = renderOverlay([false, false, null, false, true, { mode: 'standard', fps: 30, externalPath: '', stats: null, fpsChoices: [24, 30, 60, 120, 255], cdpPort: 9222, cdp: null }, movedPillPos])
+if (pillTree.props.style.left !== '200px' || pillTree.props.style.top !== '100px' || pillTree.props.style.right !== 'auto') {
+  console.error('CLIENT_FAIL: pill custom position not rendered', JSON.stringify(pillTree.props.style)); process.exit(1)
+}
+pillTree.props.onDoubleClick()
+if (states[6] !== null) { console.error('CLIENT_FAIL: pill double-click did not reset'); process.exit(1) }
 // Mode toolbar: standard / highfps (24..255 Hz) / external frame source.
 const toolbar = tree.props.children[1]
 if (!toolbar || toolbar.props['data-dsh-local-desktop'] !== 'toolbar') {
@@ -166,6 +190,26 @@ if (!cdpPortInput || cdpPortInput.props.defaultValue !== '9222') {
 const cdpStat = cdpBar.props.children.find((c) => c && c.props && c.props['data-role'] === 'stat')
 if (!cdpStat || cdpStat.props.children !== '实测 59.4 fps') {
   console.error('CLIENT_FAIL: cdp fps stat wrong'); process.exit(1)
+}
+const resSelect = cdpBar.props.children.find((c) => c && c.props && c.props['data-role'] === 'resolution')
+if (!resSelect || resSelect.props.value !== '960x540' || !resSelect.props.children.some((o) => o.props.value === '1280x720')) {
+  console.error('CLIENT_FAIL: cdp resolution select missing', JSON.stringify(resSelect && resSelect.props)); process.exit(1)
+}
+sent.length = 0
+resSelect.props.onChange({ target: { value: '1280x720' } })
+await tick()
+if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.body && x.body.cdpWidth === 1280 && x.body.cdpHeight === 720)) {
+  console.error('CLIENT_FAIL: cdp resolution change not posted', JSON.stringify(sent)); process.exit(1)
+}
+const qualitySelect = cdpBar.props.children.find((c) => c && c.props && c.props['data-role'] === 'quality')
+if (!qualitySelect || qualitySelect.props.value !== '60') {
+  console.error('CLIENT_FAIL: cdp quality select missing'); process.exit(1)
+}
+sent.length = 0
+qualitySelect.props.onChange({ target: { value: '40' } })
+await tick()
+if (!sent.some((x) => x.url === '/dsh-local-desktop/config' && x.body && x.body.cdpQuality === 40)) {
+  console.error('CLIENT_FAIL: cdp quality change not posted', JSON.stringify(sent)); process.exit(1)
 }
 const cdpBody = cdpTree.props.children[2]
 if (cdpBody.props.children[1].props.style.pointerEvents === 'none') {

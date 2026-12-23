@@ -28,7 +28,7 @@
   button{font:inherit;color:var(--btn-fg);background:var(--btn-bg);border:1px solid var(--btn-fg);border-radius:6px;padding:6px 12px;cursor:pointer}
   button.primary{background:var(--primary-bg);color:var(--primary-fg);border-color:var(--primary-bg)}
   button:disabled{opacity:.35;cursor:default}
-  select,input[type=text]{font:inherit;color:var(--btn-fg);background:var(--btn-bg);border:1px solid var(--border);border-radius:6px;padding:5px 8px;height:32px}
+  select,input[type=text],input[type=number]{font:inherit;color:var(--btn-fg);background:var(--btn-bg);border:1px solid var(--border);border-radius:6px;padding:5px 8px;height:32px}
   select{cursor:pointer}
   .note{font-size:12px;color:var(--muted);margin-top:8px}
   .ico{width:16px;height:16px;vertical-align:-3px;margin-right:4px;stroke:currentColor}
@@ -78,6 +78,13 @@
   <div class="row" id="cdpRow" style="margin-top:8px;display:none">
     <input id="cdpPort" type="text" style="flex:1;min-width:170px" placeholder="CDP 远程调试端口（默认 9222）" aria-label="CDP 端口">
     <button id="saveCdp" type="button">应用端口</button>
+  </div>
+  <div class="row" id="cdpVideoRow" style="margin-top:8px;display:none">
+    <input id="cdpWidth" type="number" min="320" max="2560" step="1" style="width:86px" placeholder="宽" aria-label="CDP 画面最大宽度">
+    <span class="muted">×</span>
+    <input id="cdpHeight" type="number" min="180" max="1600" step="1" style="width:86px" placeholder="高" aria-label="CDP 画面最大高度">
+    <input id="cdpQuality" type="number" min="20" max="100" step="1" style="width:78px" placeholder="画质" aria-label="CDP JPEG 质量">
+    <button id="saveCdpVideo" type="button">应用分辨率/画质</button>
   </div>
   <div class="note" id="modeHint">读取预览模式…</div>
 </div>
@@ -158,8 +165,12 @@ function applyConfigUi(cfg, stats){
   $('fps').style.opacity = mode === 'standard' ? '.4' : '1';
   $('externalRow').style.display = mode === 'external' ? 'flex' : 'none';
   $('cdpRow').style.display = mode === 'cdp' ? 'flex' : 'none';
+  $('cdpVideoRow').style.display = mode === 'cdp' ? 'flex' : 'none';
   if (document.activeElement !== $('externalPath') && typeof cfg.externalPath === 'string') $('externalPath').value = cfg.externalPath;
   if (document.activeElement !== $('cdpPort') && cfg.cdpPort != null) $('cdpPort').value = String(cfg.cdpPort);
+  if (document.activeElement !== $('cdpWidth') && cfg.cdpWidth != null) $('cdpWidth').value = String(cfg.cdpWidth);
+  if (document.activeElement !== $('cdpHeight') && cfg.cdpHeight != null) $('cdpHeight').value = String(cfg.cdpHeight);
+  if (document.activeElement !== $('cdpQuality') && cfg.cdpQuality != null) $('cdpQuality').value = String(cfg.cdpQuality);
   $('fpsstat').textContent = mode === 'cdp'
     ? (stats && stats.fps != null && Number(stats.fps) >= 5 ? `实测 ${stats.fps} fps · ${stats.width || '?'}×${stats.height || '?'}` : 'CDP 已连接/连接中（静态页按需出帧）')
     : mode === 'highfps'
@@ -170,7 +181,7 @@ function applyConfigUi(cfg, stats){
     : (mode === 'external'
       ? '外部帧源模式：不抓取隐藏桌面，定时读取上面的图片文件并投影到小窗（只读）。请让外部程序把渲染结果原子替换写入该文件；支持 PNG / JPG / JPEG / WebP / GIF / BMP。'
       : (mode === 'cdp'
-        ? 'CDP 桥接模式：通过浏览器远程调试协议 Page.startScreencast 取帧、Input.dispatch* 注入鼠标键盘；自动启动或连接 Edge/Chrome 的独立 cdp-profile。控制的是网页内容，不含浏览器标签栏/地址栏；小窗里的点击、拖动、滚轮、输入和快捷键直达页面。帧率上限由上方 Hz 档位限定，实测值显示在右侧。'
+        ? 'CDP 桥接模式：通过浏览器远程调试协议 Page.startScreencast 取帧、Input.dispatch* 注入鼠标键盘；自动启动或连接 Edge/Chrome 的独立 cdp-profile。控制的是网页内容，不含浏览器标签栏/地址栏；小窗里的点击、拖动、滚轮、输入和快捷键直达页面。帧率上限由上方 Hz 档位限定，实测值显示在右侧。分辨率为最大宽×高（浏览器按页面比例适配，可填 320–2560 × 180–1600），画质范围 20–100。'
         : '高帧率模式：目标帧率可选 24 / 30 / 60 / 120 / 255 Hz，使用快速 JPEG 抓帧和 MJPEG 流；实际帧率受 PrintWindow 抓帧耗时限制，本行右侧显示实测值。'));
 }
 async function postConfig(patch){
@@ -197,6 +208,7 @@ $('saveExternal').addEventListener('click', () => postConfig({externalPath: $('e
 $('externalPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') postConfig({externalPath: $('externalPath').value}); });
 $('saveCdp').addEventListener('click', () => postConfig({cdpPort: Number($('cdpPort').value)}));
 $('cdpPort').addEventListener('keydown', (e) => { if (e.key === 'Enter') postConfig({cdpPort: Number($('cdpPort').value)}); });
+$('saveCdpVideo').addEventListener('click', () => postConfig({cdpWidth: Number($('cdpWidth').value), cdpHeight: Number($('cdpHeight').value), cdpQuality: Number($('cdpQuality').value)}));
 $('open').addEventListener('click', async () => {
   try { await fetch('/dsh-local-desktop/open', {method:'POST'}); } catch {}
   setTimeout(refresh, 250);
